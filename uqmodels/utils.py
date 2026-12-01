@@ -12,6 +12,7 @@ from sklearn.decomposition import PCA
 from sklearn.manifold import TSNE
 from sklearn.model_selection import RandomizedSearchCV, TimeSeriesSplit
 from sklearn.preprocessing import StandardScaler
+import uqmodels.preprocessing.reducer as dimensional_reduction
 
 EPSILON = sys.float_info.min  # small value to avoid underflow
 
@@ -741,40 +742,6 @@ class GenericCalibrator:
 
         return y_pred_lower, y_pred_upper
 
-
-def dimensional_reduction(data, mode="umap", reducer=None, fit=True, **kwargs):
-    if "n_components" not in kwargs.keys():
-        kwargs["n_components"] = 3
-
-    if reducer is not None:
-        pass
-
-    else:
-        if mode == "umap":
-            if "n_neighbors" not in kwargs:
-                kwargs["n_neighbors"] = 50
-            if "min_dist" not in kwargs:
-                kwargs["min_dist"] = 0.01
-            try:
-                import umap
-                reducer = umap.UMAP(**kwargs)
-            except ImportError:
-                print("UMAP is not installed.")
-
-        elif mode == "tsne":
-            if "perplexity" not in kwargs:
-                kwargs["perplexity"] = 50
-            if "early_exaggeration" not in kwargs:
-                kwargs["early_exaggeration"] = 15
-            if "max_iter" not in kwargs:
-                kwargs["max_iter"] = 1001            
-            reducer = TSNE(**kwargs)
-
-        elif mode == "pca":
-            reducer = PCA(**kwargs)
-
-    embedding = reducer.fit_transform(data)
-    return (embedding, reducer)
 
 
 # Moving average function for Lag feature extraction

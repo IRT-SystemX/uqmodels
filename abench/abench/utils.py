@@ -417,90 +417,159 @@ def unique_with_nan(arr, return_inverse=True, nan_code=-1):
     codes[~nan_mask] = inv
     return uniques, codes
 
-def build_sets(context,
-               list_ctx,
-               list_ctx_name=None,
-               encoder=unique_with_nan):
+def get_modality_indices(uniques, order=None):
+    """Return modality indices in the requested order."""
+    if order is None:
+        return np.argsort(uniques, kind="stable").tolist()
+
+    indices = pd.Index(uniques).get_indexer(order)
+
+    if (
+        len(indices) != len(uniques)
+        or np.any(indices < 0)
+        or len(np.unique(indices)) != len(uniques)
+    ):
+        raise ValueError(
+            "Explicit modality order must contain "
+            "each observed modality exactly once."
+        )
+
+    return indices.tolist()
+
+def fixed_modalities_encoder(modalities):
+    """Encode observations using a predefined modality vocabulary."""
+    modalities = np.asarray(modalities)
+
+    def encoder(values):
+        codes = pd.Index(modalities).get_indexer(values)
+
+        if np.any(codes < 0):
+            raise ValueError("Unexpected contextual modalities.")
+
+        return modalities, codes.astype(np.intp)
+
+    return encoder
+
+def build_sets(
+    context,
+    list_ctx,
+    list_ctx_name=None,
+    encoder=unique_with_nan,
+    modality_orders=None,
+):
     """
+    Build context partitions using vectorized partition identifiers.
+
+    Each context block defines a Cartesian product of variable modalities.
+    Modality order can be explicitly specified or defaults to lexicographic
+    sorting. Empty partitions are preserved.
+
     Parameters
     ----------
-    context : np.ndarray (N, D) | pd.DataFrame (N, D)
-    list_ctx : list[int | str | sequence]
-        Chaque élément définit un « bloc » de colonnes :
-        • entier ou str      → variable seule
-        • séquence (list/tuple) d’indices ou noms → variables combinées
-    list_ctx_name : list[str] | None
-        • ndarray  → obligatoire (nom associé à chaque indice)
-        • DataFrame → facultatif ; si None on prend context.columns
+    context : np.ndarray or pd.DataFrame
+        Context data of shape (N, D).
+    list_ctx : list
+        Variables or groups of variables defining partitions.
+    list_ctx_name : list[str], optional
+        Variable names (required for ndarray).
     encoder : callable
-        Fonction (array) -> (uniques, codes).  Par défaut unique_with_nan.
+        Returns unique modalities and sample codes.
+    modality_orders : dict, optional
+        Explicit modality ordering per variable.
 
     Returns
     -------
-    list_sets  : list[list[np.ndarray]]
-        Masques booléens pour chaque combinaison.
+    list_sets : list[list[np.ndarray]]
+        Boolean partition masks.
     list_pairs : list[list[list[tuple]]]
-        Description de chaque combinaison :
-        [('col_name', valeur_unique), …]
+        Variable-modality pairs describing each partition.
     """
-    # ----------------------------------------------------------------
-    # 0. Normalisation entrée + noms de colonnes
-    # ----------------------------------------------------------------
+    n_samples = len(context)
     is_df = isinstance(context, pd.DataFrame)
 
-    # Mapping indice/clé → nom lisible
-    if is_df:
-        col_names = list(context.columns) if list_ctx_name is None else list_ctx_name
-        getter = lambda col: context[col].to_numpy()
-    else:
-        if list_ctx_name is None:
-            raise ValueError("list_ctx_name must be provided when context is ndarray")
-        col_names = list_ctx_name
-        getter = lambda idx: context[:, idx]
+    if not is_df and list_ctx_name is None:
+        raise ValueError("list_ctx_name is required for ndarray.")
 
-    # ----------------------------------------------------------------
-    # 1. Aucun contexte => un seul ensemble (tout True)
-    # ----------------------------------------------------------------
     if list_ctx is None:
-        return [[np.ones(len(context), dtype=bool)]], [[[]]]
+        return [[np.ones(n_samples, dtype=bool)]], [[[]]]
 
-    # ----------------------------------------------------------------
-    # 2. Boucle sur les blocs demandés
-    # ----------------------------------------------------------------
+    # Cache column encodings across blocks.
+    cache = {}
     list_sets, list_pairs = [], []
 
     for block in list_ctx:
-        # --- assure que *cols* est un tuple de clés homogènes ---
-        if isinstance(block, (list, tuple, np.ndarray)):
-            cols = tuple(block)
-        else:
-            cols = (block,)
+        cols = (
+            tuple(block)
+            if isinstance(block, (list, tuple, np.ndarray))
+            else (block,)
+        )
 
-        # --- uniques & codes pour chaque colonne ---
-        uniques_list, codes_list, names_list = [], [], []
+        partition_ids = np.zeros(n_samples, dtype=np.intp)
+        n_partitions = 1
+        uniques_list, names_list, ordered_indices = [], [], []
+
         for col in cols:
-            # pos = index si ndarray, sinon nom déjà str
-            pos = col if is_df else int(col)
-            series_arr = getter(col)
-            uniq, codes = encoder(series_arr)
+            if col not in cache:
+                values = (
+                    context[col].to_numpy()
+                    if is_df else context[:, int(col)]
+                )
+                uniq, codes = encoder(values)
+                cache[col] = (
+                    np.asarray(uniq),
+                    np.asarray(codes, dtype=np.intp),
+                )
+
+            uniq, codes = cache[col]
+
+            order = (
+                None if modality_orders is None
+                else modality_orders.get(col)
+            )
+            indices = np.asarray(
+                get_modality_indices(uniq, order),
+                dtype=np.intp,
+            )
+
+            # Map original encoder codes to ordered ranks.
+            ranks = np.empty(len(uniq), dtype=np.intp)
+            ranks[indices] = np.arange(len(uniq))
+
+            # Mixed-radix encoding of context combinations.
+            partition_ids = (
+                partition_ids * len(uniq) + ranks[codes]
+            )
+            n_partitions *= len(uniq)
+
+            if is_df:
+                pos = context.columns.get_loc(col)
+                name = (
+                    col if list_ctx_name is None
+                    else list_ctx_name[pos]
+                )
+            else:
+                name = list_ctx_name[int(col)]
+
             uniques_list.append(uniq)
-            codes_list.append(codes)
-            names_list.append(col_names[pos])
+            names_list.append(name)
+            ordered_indices.append(indices)
 
-        # --- produit cartésien des modalités + masques ---
-        block_masks, block_infos = [], []
-        for combo in itertools.product(*[range(len(u)) for u in uniques_list]):
-            mask = np.ones(len(context), dtype=bool)
-            for codes, target in zip(codes_list, combo):
-                mask &= (codes == target)
-            block_masks.append(mask)
+        # Generate all masks in one vectorized operation.
+        mask_matrix = np.equal.outer(
+            np.arange(n_partitions), partition_ids
+        )
+        list_sets.append(list(mask_matrix))
 
-            block_infos.append([
+        # Preserve the requested modality ordering.
+        block_infos = [
+            [
                 (name, uniques_list[k][target])
-                for k, name, target in zip(range(len(cols)), names_list, combo)
-            ])
-
-        list_sets.append(block_masks)
+                for k, (name, target) in enumerate(
+                    zip(names_list, combo)
+                )
+            ]
+            for combo in itertools.product(*ordered_indices)
+        ]
         list_pairs.append(block_infos)
 
     return list_sets, list_pairs
@@ -571,33 +640,43 @@ def assert_same_structure(items: list[dict[str, Any]]) -> None:
 
 def aggregate_dicts(items: list[dict[str, Any]]) -> dict[str, Any]:
     """
-    Recursively aggregate a list of dictionaries containing numpy arrays.
+    Aggregate batched dictionaries recursively.
 
-    Arrays are concatenated along axis 0.
+    Supported values
+    ----------------
+    dict:
+        Recursively aggregate matching keys.
+    np.ndarray:
+        Concatenate along the sample axis (axis=0).
+    list:
+        Flatten batch-level lists while preserving sample elements.
 
-    Parameters
-    ----------
-    items : list[dict[str, Any]]
-        List of dictionaries with identical recursive structure.
-
-    Returns
-    -------
-    dict[str, Any]
-        Aggregated dictionary.
+    Supports variable-length time series stored as lists of arrays.
     """
-    assert_same_structure(items)
+    if not items:
+        raise ValueError("Input cannot be empty.")
 
     def _aggregate(values: list[Any]) -> Any:
         first = values[0]
 
         if isinstance(first, dict):
+            keys = first.keys()
+            if any(
+                not isinstance(v, dict) or v.keys() != keys
+                for v in values
+            ):
+                raise ValueError("Inconsistent dictionary structure.")
+
             return {
                 key: _aggregate([v[key] for v in values])
-                for key in first
+                for key in keys
             }
 
         if isinstance(first, np.ndarray):
             return np.concatenate(values, axis=0)
+
+        if isinstance(first, list):
+            return [item for batch in values for item in batch]
 
         raise TypeError(f"Unsupported leaf type: {type(first)}")
 

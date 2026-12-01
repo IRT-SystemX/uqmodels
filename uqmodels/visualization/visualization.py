@@ -8,8 +8,7 @@ import numpy as np
 
 import uqmodels.postprocessing.UQ_processing as UQ_proc
 from uqmodels.check import dim_1d_check
-import uqmodels.visualization.aux_visualization as auxvisu
-from uqmodels.visualization.aux_visualization import provide_cmap  # noqa: F401
+from uqmodels.visualization.primitives import primitive,provide_cmap  # noqa: F401
 from uqmodels.visualization.old_visualisation import plot_prediction_interval, plot_sorted_pi  # noqa: F401
 from uqmodels.visualization.old_visualisation import visu_latent_space, show_dUQ_refinement  # noqa: F401
 
@@ -95,7 +94,7 @@ def plot_pi(
             "label": cfg_pred.get("label", "Prediction"),
             "zorder": cfg_pred.get("zorder", None),
         }
-        auxvisu.aux_plot_line(ax, x_plot, y_pred[f_obs], config=pred_cfg)
+        primitive.aux_plot_line(ax, x_plot, y_pred[f_obs], config=pred_cfg)
 
     if name is not None:
         ax.set_title(name)
@@ -109,7 +108,7 @@ def plot_pi(
         "label": cfg_inside.get("label", "Observation (inside PI)"),
         "zorder": cfg_inside.get("zorder", 20),
     }
-    auxvisu.aux_plot_line(ax, x_plot, y[f_obs], config=inside_cfg)
+    primitive.aux_plot_line(ax, x_plot, y[f_obs], config=inside_cfg)
 
     ax.set_xlabel("X")
     ax.set_ylabel("Y")
@@ -128,7 +127,7 @@ def plot_pi(
                 "label": cfg_outside.get("label", "Observation (outside PI)"),
                 "zorder": cfg_outside.get("zorder", 21),
             }
-            auxvisu.aux_plot_line(ax, x_plot[anom], y[f_obs][anom], config=outside_cfg)
+            primitive.aux_plot_line(ax, x_plot[anom], y[f_obs][anom], config=outside_cfg)
 
         # Bornes du PI
         pi_line_cfg = {
@@ -137,11 +136,11 @@ def plot_pi(
             "linewidth": cfg_pi.get("linewidth", cfg_pi.get("lw", 1)),
             "zorder": cfg_pi.get("zorder_line", None),
         }
-        auxvisu.aux_plot_line(ax, x_plot, y_pred_upper[f_obs], config=pi_line_cfg)
-        auxvisu.aux_plot_line(ax, x_plot, y_pred_lower[f_obs], config=pi_line_cfg)
+        primitive.aux_plot_line(ax, x_plot, y_pred_upper[f_obs], config=pi_line_cfg)
+        primitive.aux_plot_line(ax, x_plot, y_pred_lower[f_obs], config=pi_line_cfg)
 
         # Zone PI
-        auxvisu.aux_fill_area(
+        primitive.aux_fill_area(
             ax,
             x_plot,
             y_pred_lower[f_obs],
@@ -161,7 +160,7 @@ def plot_pi(
         y_for_axes.append(y_pred[f_obs])
 
     # Gestion des axes via helper (inclut x_lim)
-    auxvisu.aux_adjust_axes(
+    primitive.aux_adjust_axes(
         ax,
         x_plot,
         y_for_axes,
@@ -258,24 +257,24 @@ def plot_anom_matrice(
 
     # 1) Normalisation des entrées score / f_obs / cmap
     score_list, len_score, dim_score, n_score, f_obs, cmap = (
-        auxvisu.aux_norm_score_inputs(score, f_obs=f_obs, cmap=cmap)
+        primitive.aux_norm_score_inputs(score, f_obs=f_obs, cmap=cmap)
     )
 
     # 2) Préparation de x et des extents pour imshow
-    x, x_flag, list_extent = auxvisu.aux_prepare_x_extent(x, f_obs, dim_score)
+    x, x_flag, list_extent = primitive.aux_prepare_x_extent(x, f_obs, dim_score)
 
     # 3) Paramètres de layout
-    n_fig, sharey, grid_spec = auxvisu.aux_compute_layout_params(
+    n_fig, sharey, grid_spec = primitive.aux_compute_layout_params(
         n_score, dim_score, true_label, score2, data, grid_spec=grid_spec
     )
 
     # 4) Création figure / axes
-    fig, ax = auxvisu.aux_create_score_figure(n_fig, sharey, grid_spec, figsize)
+    fig, ax = primitive.aux_create_score_figure(n_fig, sharey, grid_spec, figsize)
 
     # 5) Cas simple : une seule figure (n_fig == 1)
     if n_fig == 1:
         # un seul score, pas de true_label / score2 / data
-        auxvisu.aux_plot_score_matrix(
+        primitive.aux_plot_score_matrix(
             ax,
             score_list[0],
             f_obs,
@@ -285,9 +284,9 @@ def plot_anom_matrice(
             cmap,
             title="score",
         )
-        auxvisu.aux_overlay_setup_grid(ax, setup, len(f_obs))
+        primitive.aux_overlay_setup_grid(ax, setup, len(f_obs))
 
-        auxvisu.aux_finalize_figure(fig, show_plot=show_plot)
+        primitive.aux_finalize_figure(fig, show_plot=show_plot)
         return
 
     # 6) Cas général : plusieurs panneaux
@@ -296,7 +295,7 @@ def plot_anom_matrice(
     # 6.1: matrices de score (un axe par score principal)
     for n, score_ in enumerate(score_list):
         ind_ax += 1
-        auxvisu.aux_plot_score_matrix(
+        primitive.aux_plot_score_matrix(
             ax[ind_ax],
             score_,
             f_obs,
@@ -310,7 +309,7 @@ def plot_anom_matrice(
     # 6.2: seconde matrice de score
     if score2 is not None:
         ind_ax += 1
-        auxvisu.aux_plot_score_matrix(
+        primitive.aux_plot_score_matrix(
             ax[ind_ax],
             score2,
             f_obs,
@@ -324,7 +323,7 @@ def plot_anom_matrice(
     # 6.3: matrice de labels
     if true_label is not None:
         ind_ax += 1
-        auxvisu.aux_plot_true_label_matrix(
+        primitive.aux_plot_true_label_matrix(
             ax[ind_ax],
             true_label,
             f_obs,
@@ -338,8 +337,8 @@ def plot_anom_matrice(
         last_ax = ax[ind_ax]
         last_ax.set_title("data")
 
-        colors = auxvisu.aux_build_data_colors(data, list_anom_ind=list_anom_ind)
-        auxvisu.aux_plot_data_timeseries(
+        colors = primitive.aux_build_data_colors(data, list_anom_ind=list_anom_ind)
+        primitive.aux_plot_data_timeseries(
             last_ax,
             x,
             data,
@@ -349,7 +348,7 @@ def plot_anom_matrice(
             lw=0.9,
         )
         # anomalies basées sur score[0]
-        auxvisu.aux_overlay_score_anoms_on_data(
+        primitive.aux_overlay_score_anoms_on_data(
             last_ax,
             x,
             data,
@@ -361,13 +360,13 @@ def plot_anom_matrice(
 
     # 6.5: overlay des labels vrais sur les données
     if (true_label is not None) and (data is not None) and (last_ax is not None):
-        auxvisu.aux_overlay_true_label_on_data(last_ax, x, data, true_label, f_obs)
+        primitive.aux_overlay_true_label_on_data(last_ax, x, data, true_label, f_obs)
 
     # 6.6: axe temps (sur le dernier axe utilisé)
     if last_ax is None:
         # si pas de data, on applique au dernier axe utilisé pour les matrices
         last_ax = ax[ind_ax]
-    auxvisu.aux_format_time_axis(last_ax, x_flag=x_flag, x_date=x_date)
+    primitive.aux_format_time_axis(last_ax, x_flag=x_flag, x_date=x_date)
 
     # 7) Grille éventuelle sur le premier axe (comme avant, uniquement dans le cas n_fig==1)
     #    -> si tu veux aussi la grille quand n_fig > 1, tu peux l’activer ici
@@ -375,7 +374,7 @@ def plot_anom_matrice(
     #     aux_overlay_setup_grid(ax[0], setup, len(f_obs))
 
     # 8) Finalisation figure
-    auxvisu.aux_finalize_figure(fig, show_plot=show_plot)
+    primitive.aux_finalize_figure(fig, show_plot=show_plot)
 
 
 def uncertainty_plot(
@@ -458,7 +457,7 @@ def uncertainty_plot(
     -----
     - This function acts as a high-level orchestrator and delegates rendering
       to modular visualization helpers (aux_plot_confiance, aux_plot_conf_score,
-      auxvisu.aux_plot_line, aux_fill_between, etc.).
+      primitive.aux_plot_line, aux_fill_between, etc.).
     - The input API is preserved for backward compatibility.
 
     Returns
@@ -547,7 +546,7 @@ def uncertainty_plot(
     # --- Boucle principale : dimensions x contextes ---
     for idx_dim, d in enumerate(dim_list):
         for idx_ctx in range(n_ctx):
-            ax = auxvisu._get_panel_ax(axs, n_dim, n_ctx, idx_dim, idx_ctx)
+            ax = primitive._get_panel_ax(axs, n_dim, n_ctx, idx_dim, idx_ctx)
 
             # Filtrage par contexte si demandé
             if split_ctx > -1 and context is not None:
@@ -562,7 +561,7 @@ def uncertainty_plot(
             # Mode "only_data" : pas d'UQ, juste la série + scatter
             if only_data:
                 # scatter
-                auxvisu.aux_plot_line(
+                primitive.aux_plot_line(
                     ax,
                     f_obs_ctx,
                     y[f_obs_ctx, d],
@@ -576,7 +575,7 @@ def uncertainty_plot(
                     },
                 )
                 # ligne pointillée
-                auxvisu.aux_plot_line(
+                primitive.aux_plot_line(
                     ax,
                     f_obs_ctx,
                     y[f_obs_ctx, d],
@@ -602,7 +601,7 @@ def uncertainty_plot(
                     born_bis_ = (born_bis[0][f_obs_ctx, d], born_bis[1][f_obs_ctx, d])
 
                 # Appel au helper UQ principal
-                auxvisu.aux_plot_confiance(
+                primitive.aux_plot_confiance(
                     ax=ax,
                     y=y[f_obs_ctx, d],
                     pred=pred[f_obs_ctx, d],
@@ -620,7 +619,7 @@ def uncertainty_plot(
                 if confidence_lvl is not None:
                     label = [str(i) for i in list_percent]
                     label.append(">1")
-                    auxvisu.aux_plot_conf_score(
+                    primitive.aux_plot_conf_score(
                         ax,
                         x[f_obs_ctx],
                         pred[f_obs_ctx, d],
@@ -645,7 +644,7 @@ def uncertainty_plot(
                     cmap_ctx = plt.get_cmap("jet", len(list_name_subset))
                     for i in list_ctx:
                         mask_ctx_val = context[f_obs_ctx, dim_ctx] == i
-                        auxvisu.aux_fill_between(
+                        primitive.aux_fill_between(
                             ax,
                             f_obs_ctx,
                             np.full_like(f_obs_ctx, ylim_local[0], dtype=float),
@@ -659,7 +658,7 @@ def uncertainty_plot(
                 else:
                     # un seul contexte mis en évidence
                     mask_ctx_val = context[f_obs_ctx, dim_ctx] == 1
-                    auxvisu.aux_fill_between(
+                    primitive.aux_fill_between(
                         ax,
                         f_obs_ctx,
                         np.full_like(f_obs_ctx, ylim_local[0], dtype=float),
@@ -682,7 +681,7 @@ def uncertainty_plot(
                     ylim_local = (y.min(), y.max())
                 cmap_ctx = plt.get_cmap("jet", len(list_name_subset))
                 for i in range(len(list_name_subset)):
-                    auxvisu.aux_fill_between(
+                    primitive.aux_fill_between(
                         ax,
                         np.array([]),
                         np.array([]),
@@ -878,7 +877,7 @@ def plot_var(
 
     # Zones entre percentiles
     for i in range(len(per) - 1):
-        auxvisu.aux_fill_area(
+        primitive.aux_fill_area(
             ax,
             x_idx,
             per[i][f_obs, step],
@@ -892,7 +891,7 @@ def plot_var(
 
     # Courbes des percentiles + prototypes de légende
     for i in range(len(per)):
-        auxvisu.aux_plot_line(
+        primitive.aux_plot_line(
             ax,
             x_idx,
             per[i][f_obs, step],
@@ -904,7 +903,7 @@ def plot_var(
         )
         if i > 4:
             # Handles de légende "fantômes" pour les niveaux de couverture
-            auxvisu.aux_fill_area(
+            primitive.aux_fill_area(
                 ax,
                 np.array([]),
                 np.array([]),
@@ -918,7 +917,7 @@ def plot_var(
 
     # Série observée
     series = Y[f_obs, step] - res[f_obs, step]
-    auxvisu.aux_plot_line(
+    primitive.aux_plot_line(
         ax,
         x_idx,
         series,
@@ -935,7 +934,7 @@ def plot_var(
     if impact_anom is not None:
         flag = impact_anom[f_obs, step] != 0
         if flag.any():
-            auxvisu.aux_plot_line(
+            primitive.aux_plot_line(
                 ax,
                 x_idx[flag],
                 series[flag],
@@ -949,9 +948,9 @@ def plot_var(
                 },
             )
 
-    # Gestion des axes (en s'appuyant sur auxvisu.aux_adjust_axes)
+    # Gestion des axes (en s'appuyant sur primitive.aux_adjust_axes)
     y_for_axes = [per[0][f_obs, step], per[-1][f_obs, step], series]
-    auxvisu.aux_adjust_axes(
+    primitive.aux_adjust_axes(
         ax,
         x_idx,
         y_for_axes,
@@ -1011,7 +1010,7 @@ def plot_timeseries_panels(
       - 2D grid  : groups = list[list[list[curve]]]  (rows x cols x curves)
 
     The plotting logic relies on low-level functions exposed by `aux_visualization`,
-    imported as `auxvisu` (e.g., auxvisu.aux_plot_line).
+    imported as `primitive` (e.g., primitive.aux_plot_line).
 
     Parameters
     ----------
@@ -1025,7 +1024,7 @@ def plot_timeseries_panels(
         X values. If str, uses df[x]. If None, uses df.index.
     params : nested lists matching `groups`, optional
         Per-curve plotting configs aligned with groups.
-        Each dict is forwarded to auxvisu.aux_plot_line(config=...).
+        Each dict is forwarded to primitive.aux_plot_line(config=...).
     titles : optional
         Titles matching layout:
           - 1D: list[str|None] length = n_panels
@@ -1033,7 +1032,7 @@ def plot_timeseries_panels(
     sharex, sharey : bool or {'row','col','all','none'}
         Matplotlib sharing behaviour.
     axes_config : dict, optional
-        Forwarded to auxvisu.aux_adjust_axes (e.g., {"margin": 0.05, "x_margin": 0.5, "ylim": (...)}).
+        Forwarded to primitive.aux_adjust_axes (e.g., {"margin": 0.05, "x_margin": 0.5, "ylim": (...)}).
     global_curve_config : dict, optional
         Base config merged into each curve config (overridden by params).
     show : bool
@@ -1156,7 +1155,7 @@ def plot_timeseries_panels(
                 if cfg.get("label") is None and inferred_label is not None:
                     cfg["label"] = inferred_label
                 print(x_vals.shape,y.shape)
-                auxvisu.aux_plot_line(ax, x_vals, y, config=cfg)
+                primitive.aux_plot_line(ax, x_vals, y, config=cfg)
                 y_for_limits.append(y)
 
             # Title
@@ -1174,7 +1173,7 @@ def plot_timeseries_panels(
                 ax.legend()
 
             if y_for_limits:
-                auxvisu.aux_adjust_axes(
+                primitive.aux_adjust_axes(
                     ax,
                     x_vals,
                     y_for_limits,
@@ -1183,7 +1182,7 @@ def plot_timeseries_panels(
                     **axes_cfg,
                 )
 
-            auxvisu.aux_format_time_axis(ax, x_flag=True, x_date=x_date)
+            primitive.aux_format_time_axis(ax, x_flag=True, x_date=x_date)
 
     if show:
         plt.show()

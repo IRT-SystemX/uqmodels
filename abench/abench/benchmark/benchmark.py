@@ -10,8 +10,6 @@ from abench.utils import stack_iterable_output,Extract_dict
 from abench.benchmark.evaluation import compute_metrics_on_dataloader,perf_compute_metrics,perf_agg_compute
 import abench.store.api as api
 
-
-
 # Dictionary reading function for multiple keys.
 
 ######################################################################################

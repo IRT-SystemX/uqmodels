@@ -54,23 +54,32 @@ def get_list_id(storing):
         testset_name_list = []
     return(components_name_list, trainset_name_list, testset_name_list)
 
-def update_store_list_id(storing,Exp_plan={},components_name_list=[]):
-    components_name_list_old, trainset_name_list_old, testset_name_list_old = get_list_id(storing)
+def update_store_list_id(storing, Exp_plan=None, components_name_list=None):
+    """Update stored experiment identifiers, initializing missing lists."""
+    Exp_plan = Exp_plan or {}
+    components_name_list = components_name_list or []
+
+    try:
+        components_old, train_old, test_old = get_list_id(storing)
+    except FileNotFoundError:
+        components_old, train_old, test_old = [], [], []
+
     trainlist = []
     testlist = []
-   
-    for trainset,testset_list in Exp_plan.items():
+
+    for trainset, testset_list in Exp_plan.items():
         trainlist.append(trainset)
         for testset in testset_list:
-            if not(testset in testlist):
+            if testset not in testlist:
                 testlist.append(testset)
 
-    trainset_name_list_old = extend_list_unique(trainset_name_list_old,trainlist)
-    testset_name_list_old = extend_list_unique(testset_name_list_old,testlist)
-
-    components_name_list_old = extend_list_unique(components_name_list_old,components_name_list)
-    store_list_id(storing,components_name_list=components_name_list_old,trainset_name_list=trainset_name_list_old,testset_name_list=testset_name_list_old)
-
+    store_list_id(
+        storing,
+        components_name_list=extend_list_unique(components_old, components_name_list),
+        trainset_name_list=extend_list_unique(train_old, trainlist),
+        testset_name_list=extend_list_unique(test_old, testlist),
+    )
+    
 # Component
 def store_component(storing,trainset_name,component_name,component):
     keys = [trainset_name,component_name,"component"]

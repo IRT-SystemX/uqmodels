@@ -16,7 +16,7 @@ def compute_metrics_on_dataloader(
     store=True,
     Component_class_dict=None,
     verbose=0,
-):
+    partition_cache="lazy"):
     """
     Compute metrics on a single or aggregated ABLoader.
 
@@ -72,6 +72,10 @@ def compute_metrics_on_dataloader(
         storing=ABloader,
         keep_X=False,
     )
+
+    for metric in list_metrics:
+        if hasattr(metric, "bind_context"):
+            metric.bind_context(context, mode=partition_cache)
 
     # ------------------------------------------------------------
     # Compute metrics for each component

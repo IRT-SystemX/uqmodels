@@ -1,3 +1,72 @@
+"""
+Synthetic Multivariate Time-Series Generator
+============================================
+
+Generate multivariate time series with periodic patterns, contextual
+variations, temporal dependencies, heteroscedastic noise, and anomalies.
+
+Generation process:
+    1. Generate periodic mean and variance patterns for each variable.
+    2. Apply seasonal, categorical, and permuted contextual influences.
+    3. Introduce temporal and cross-variable dependencies via convolution.
+    4. Add heteroscedastic Gaussian noise (additive and multiplicative).
+    5. Inject point-wise or temporal anomalies scaled by local variance.
+
+Configuration:
+    Dimensions (currently fixed in generate_default):
+        n_year       : Number of simulated years (default: 10).
+        n_day        : Number of periods per cycle (default: 3).
+        dim_t        : Time steps per segment (default: 20).
+        dim_g        : Number of variables (default: 3).
+
+    Signal parameters (dict_param):
+        c_dyn        : Dynamic contribution, between 0 and 1.
+        v_mean       : Mean signal magnitude.
+        var_jour     : Variance of segment-level magnitude variations.
+        var_mult     : Multiplicative noise variance factor.
+        var_add      : Additive noise variance factor.
+        seas         : List of (period, amplitude) seasonal components.
+        permuts      : List of (period, amplitude) shuffled components.
+        cats         : List of (duration, effect, frequency) categorical contexts.
+
+    Anomaly parameters (dict_param):
+        per_anom     : Fraction of anomaly starting points.
+        f_anom       : Anomaly amplitude scaling factor.
+        anom_point   : True for point anomalies, False for temporal motifs.
+
+    Other:
+        seed         : Random seed for reproducibility.
+        verbose      : Verbosity level.
+
+Usage:
+    data = generate_default(
+        dict_param={
+            "c_dyn": 0.6,
+            "var_mult": 0.3,
+            "per_anom": 0.01,
+            "f_anom": 0.8,
+            "anom_point": True,
+            "seas": [(60, 2.0), (1200, 1.5)],
+        },
+        seed=42,
+    )
+
+Outputs (dictionary):
+    X, Y            : Engineered features and generated observations.
+    context         : Contextual descriptors and observation statistics.
+    X_name          : Feature names.
+    context_name    : Context descriptor names.
+    train, test     : Chronological train/test masks.
+    aux             : Ground truth (mean, variance, anomalies, impacts).
+
+Notes:
+    - Anomalies are injected across all variables.
+    - Ground-truth mean and variance are available for evaluation.
+    - Dimensions are currently hardcoded in generate_default().
+    - 'anom_seuil' is currently unused.
+    - 'storing' and 'Name_data' do not trigger data persistence.
+"""
+
 import math
 import matplotlib.pyplot as plt
 import numpy as np
@@ -432,9 +501,7 @@ def core_gen(
     noise_stat = data_bruit_mult + data_bruit_add
 
     # Generation of dynamic pattern over the crossing of mean motifs with seasonal influences.
-    data_dyn, noise_dyn, filters, var_dyn_mult, var_dyn_add = gen_data_dyn(
-        data_stat, noise_stat, var_mult_apply, var_add_apply, c_dyn, dim, seed
-    )
+    data_dyn, noise_dyn, filters, var_dyn_mult, var_dyn_add = gen_data_dyn(data_stat,noise_stat,var_mult_apply,var_add_apply,c_dyn=c_dyn,dim=dim,seed=seed)
 
     data_full = add_noise_aux(data_dyn, data_stat, 0, 0, 0, 0, c_dyn)
     data_full_dyn_noised = add_noise_aux(

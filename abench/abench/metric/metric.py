@@ -1,8 +1,9 @@
 import numpy as np
 import pandas as pd
 from typing import Callable, List, Optional, Union, Any
-from abench.utils import Extract_dict,build_ctx_mask,build_sets,apply_mask,apply_mask_along_dim
+from abench.utils import Extract_dict,build_ctx_mask,build_sets,apply_mask,apply_mask_along_dim,fixed_modalities_encoder,unique_with_nan
 from abc import ABC, abstractmethod
+
 
 Selector = Optional[Union[str, int, Callable[..., Any]]]
 
@@ -113,6 +114,7 @@ class ABMetricGeneric(ABMetric):
         name: str = "Metric",
         target_selector: Selector = None,
         output_selector: Selector = None,
+        context_selector: Selector = None,
         mask_cfg: Optional[dict] = None,
         list_ctx_constraint: Optional[list] = None,
         dict_sets_config: Optional[dict] = None,
@@ -172,60 +174,13 @@ class ABMetricGeneric(ABMetric):
 
         self.target_selector = target_selector
         self.output_selector = output_selector
+        self.context_selector = context_selector
 
         self.reduce = reduce
         self.mask_cfg = mask_cfg
         self.dict_sets_config = dict_sets_config
         self.list_ctx_constraint = list_ctx_constraint
         self.kwarg = kwarg
-
-
-    def _build_default_sets_old(
-        self,
-        target_values: Any,
-        context: Optional[Any],
-    ) -> List[np.ndarray]:
-        """
-        Build default evaluation subsets.
-        """
-        if self.dict_sets_config is None:
-            return [np.ones(len(target_values), dtype=bool)]
-
-        if context is None:
-            raise ValueError(
-                "context is required when dict_sets_config is provided."
-            )
-
-        if isinstance(context, dict):
-            raise TypeError(
-                "dict_sets_config currently expects array-like context, "
-                "but context is a dict."
-            )
-
-        list_keys = [
-            "context_mask",
-            "context_dim_mask",
-            "context_variable_ids",
-        ]
-
-        context_mask, context_dim_mask, context_variable_ids = Extract_dict(
-            self.dict_sets_config,
-            list_keys=list_keys,
-        )
-
-        context_filtered = apply_mask_along_dim(
-            context,
-            context_mask,
-            context_dim_mask,
-        )
-
-        list_list_mask, _ = build_sets(
-            context_filtered,
-            context_variable_ids,
-            list_ctx_name=np.arange(context_filtered.shape[-1]),
-        )
-
-        return list_list_mask[0]
 
     @staticmethod
     def _reduce_metric_value(metric_val: Any) -> Any:
@@ -268,98 +223,88 @@ class ABMetricGeneric(ABMetric):
 
     def _extract_data(
         self,
-        y: Any,
-        output: Any,
-        context: Any = None,
+        y,
+        output,
+        context=None,
         *,
-        selector: Any,
-    ) -> Any:
-        """
-        Extract data from y, output, or context using a unified selector.
-
-        Selector format
-        ---------------
-        None:
-            Return y.
-
-        callable:
-            selector(y, output, context)
-
-        (source, sub_selector):
-            source in {"y", "output", "context"}
-            sub_selector is passed to select_from(...).
-        """
+        selector=None,
+        mask_cfg=None,
+    ):
+        """Extract data and optionally apply a dimensional mask."""
         if callable(selector):
-            return selector(y, output, context)
+            values = selector(y, output, context)
 
-        if selector is None:
-            return y
+        elif selector is None:
+            values = y
 
-        if not isinstance(selector, tuple) or len(selector) != 2:
-            raise ValueError(
-                "selector must be None, callable, or a tuple "
-                "of the form ('target' or 'y'|'output'|'context', sub_selector)."
+        else:
+            if not isinstance(selector, tuple) or len(selector) != 2:
+                raise ValueError("Invalid selector format.")
+
+            source, sub_selector = selector
+
+            sources = {
+                "y": y,
+                "target": y,
+                "output": output,
+                "context": context,
+            }
+
+            if source not in sources:
+                raise ValueError(f"Unknown selector source: {source}")
+
+            values = select_from(sources[source], sub_selector)
+
+        if mask_cfg is not None and self._is_array_like_context(values):
+            values = apply_mask_along_dim(
+                values,
+                mask=mask_cfg["mask"],
+                dim_mask=mask_cfg["axis"],
             )
 
-        source, sub_selector = selector
-
-        if (source == "target") or (source == "y"):
-            obj = y
-        elif source == "output":
-            obj = output
-        elif source == "context":
-            if context is None:
-                raise ValueError("selector source is 'context', but context is None.")
-            obj = context
-        else:
-            raise ValueError(
-                f"Unknown source '{source}'. Expected 'y', 'output', or 'context'."
-            )
-        
-        if(sub_selector is None):
-            return(obj)
-        else:
-            return select_from(obj, sub_selector)
-
-
-    def _build_default_sets(
-        self,
-        y: np.ndarray,
-        context: Optional[np.ndarray],
-    ) -> List[np.ndarray]:
-        """
-        Build default evaluation subsets.
-        """
+        return values
+    
+    def _build_default_sets(self, y, context):
+        """Return the metric's default evaluation subsets."""
         if self.dict_sets_config is None:
             return [np.ones(len(y), dtype=bool)]
 
         if context is None:
-            raise ValueError("context is required when dict_sets_config is provided.")
+            raise ValueError("Context is required for partitioning.")
 
-        list_keys = [
-            "context_mask",
-            "context_dim_mask",
-            "context_variable_ids",
-        ]
+        list_sets, _ = self.get_partitions(context)
+        return list_sets[0]
+    
+    def _build_partitions(self, context):
+        """Build partitions from the metric's context grid configuration."""
+        cfg = self.dict_sets_config
 
-        context_mask, context_dim_mask, context_variable_ids = Extract_dict(
-            self.dict_sets_config,
-            list_keys=list_keys,
+        if cfg is None:
+            return [[np.ones(len(context), dtype=bool)]], [[[]]]
+
+        context_mask = cfg.get("context_mask")
+        if context_mask is not None:
+            context = apply_mask_along_dim(
+                context,
+                mask=context_mask,
+                dim_mask=cfg["context_dim_mask"],
+            )
+
+        names = cfg.get("list_ctx_name")
+        if names is None and not isinstance(context, pd.DataFrame):
+            if(len(context.shape)==1):
+                names = ['1']
+            else:
+                names = [str(i) for i in range(context.shape[1])]
+
+        return build_sets(
+            context=context,
+            list_ctx=cfg["context_variable_ids"],
+            list_ctx_name=names,
+            encoder=cfg.get("encoder", unique_with_nan),
+            modality_orders=cfg.get("modality_orders"),
         )
 
-        context_filtered = apply_mask_along_dim(
-            context,
-            context_mask,
-            context_dim_mask,
-        )
-
-        list_list_mask, _ = build_sets(
-            context_filtered,
-            context_variable_ids,
-            list_ctx_name=np.arange(context_filtered.shape[-1]),
-        )
-
-        return list_list_mask[0]
 
     @staticmethod
     def _reduce_metric_value(metric_val: Any) -> Any:
@@ -414,49 +359,54 @@ class ABMetricGeneric(ABMetric):
         float or list
             Metric value or list of metric values over subsets.
         """
+
         target_arg = target_arg or {}
 
         if self.kwarg:
             kwarg = self.kwarg
 
-        target_values = self._extract_data(y=y,
-                                           output=output,
-                                           context=context,
-                                           selector=self.target_selector)
-        if(self.output_selector is None):
-            output_values = output
-        else:
-            output_values = self._extract_data(y=y,
-                                               output=output,
-                                               context=context,
-                                               selector=self.output_selector)
+        cfg = self.mask_cfg or {}
 
-        if self.mask_cfg is not None:
-            if ('target' in self.mask_cfg.keys()) and (self.mask_cfg['target'] is not None) and (self._is_array_like_context(target_values)):
-                target_values = apply_mask_along_dim(
-                    target_values,
-                    mask=self.mask_cfg['target']['mask'],
-                    dim_mask=self.mask_cfg['target']['axis'],
-                )
-            if ('output' in self.mask_cfg.keys()) and (self.mask_cfg. self.mask_cfg['output'] is not None) and (self._is_array_like_context(output_values)):
-                output_values = apply_mask_along_dim(
-                    output_values,
-                    mask=self.mask_cfg['output']['mask'],
-                    dim_mask=self.mask_cfg['output']['axis'])
+        # Extract and optionally mask target values.
+        target_values = self._extract_data(
+            y, output, context,
+            selector=self.target_selector,
+            mask_cfg=cfg.get("target"),
+        )
 
-            if  ('context' in self.mask_cfg.keys()) and (self.mask_cfg['context'] is not None) and (self._is_array_like_context(context)):
-                context = apply_mask_along_dim(
-                    context,
-                    mask=self.mask_cfg['context']['mask'],
-                    dim_mask=self.mask_cfg['context']['axis'])
-                
+        # Extract and optionally mask model outputs.
+        output_values = self._extract_data(
+            y, output, context,
+            selector=(
+                self.output_selector
+                if self.output_selector is not None
+                else ("output", None)
+            ),
+            mask_cfg=cfg.get("output"),
+        )
+
+        # Extract and optionally mask contextual information.
+        context_values = (
+            self._extract_data(
+                y, output, context,
+                selector=(
+                    self.context_selector
+                    if self.context_selector is not None
+                    else ("context", None)
+                ),
+                mask_cfg=cfg.get("context"),
+            )
+            if context is not None or self.context_selector is not None
+            else None
+        )
+                        
 
         if sets is None:
-            sets = self._build_default_sets(target_values, context)
+            sets = self._build_default_sets(target_values, context_values)
 
         ctx_mask = None
         if self.list_ctx_constraint is not None:
-            ctx_mask = build_ctx_mask(context, self.list_ctx_constraint)
+            ctx_mask = build_ctx_mask(context_values, self.list_ctx_constraint)
 
         perf_res = []
 
@@ -467,10 +417,10 @@ class ABMetricGeneric(ABMetric):
             y_set = apply_mask(target_values, mask=set_)
 
             output_set = apply_mask(output_values, mask=set_)
-            if self._is_array_like_context(context):
-                context_set = apply_mask(context, mask=set_)
+            if self._is_array_like_context(context_values):
+                context_set = apply_mask(context_values, mask=set_)
             else:
-                context_set = context
+                context_set = context_values
                 
             metric_val = self.metric(
                 y_set,
@@ -489,3 +439,30 @@ class ABMetricGeneric(ABMetric):
             return perf_res[0]
 
         return perf_res
+    
+    def bind_context(self, context, mode="lazy"):
+        """Bind evaluation context and reset partition cache."""
+        if mode not in ("off", "lazy", "eager"):
+            raise ValueError(f"Unsupported cache mode: {mode}")
+
+        self._bound_context = context
+        self._cache_mode = mode
+        self._partition_cache = None
+
+        if mode == "eager":
+            self._partition_cache = self._build_partitions(context)
+
+
+    def get_partitions(self, context):
+        """Return cached partitions or build them on demand."""
+        if (
+            getattr(self, "_cache_mode", "off") == "off"
+            or context is not self._bound_context
+        ):
+            return self._build_partitions(context)
+
+        if self._partition_cache is None:
+            self._partition_cache = self._build_partitions(context)
+
+        return self._partition_cache
+    

@@ -14,8 +14,6 @@ def load_csv(storing,keys):
 def save_csv(storing,keys):
     return(write(storing,keys))
 
-
-
 def explore_csv_hierarchy(root_dir, depth_name_list=None,allowed_ext=('.csv','.parquet')):
     """
     Recursively explore a directory tree and list all CSV files
@@ -211,28 +209,31 @@ def _apply_macro_descriptors(
         previous_index = df.index.copy()
 
         try:
-            result = func(df)
+            if ('seqId' in df.columns):
+                print(check_sequence_ids(df))
+            df = func(df)
         except Exception as exc:
             raise RuntimeError(
-                f"Macro descriptor {name!r} failed"
+                f"Macro descriptor {name!r} failed: "
+                f"{type(exc).__name__}: {exc}"
             ) from exc
 
-        if not isinstance(result, pd.DataFrame):
+        if not isinstance(df, pd.DataFrame):
             raise TypeError(
                 f"Macro descriptor {name!r} must return a DataFrame"
             )
 
-        if not result.index.equals(previous_index):
+        if not df.index.equals(previous_index):
             raise ValueError(
                 f"Macro descriptor {name!r} changed the row index"
             )
 
-        if not result.columns.is_unique:
+        if not df.columns.is_unique:
             raise ValueError(
                 f"Macro descriptor {name!r} produced duplicate columns"
             )
 
-        df = result
+        df
 
     return df
 
@@ -309,6 +310,7 @@ def _apply_group_descriptors(
                 raise RuntimeError(
                     f"Group descriptor {name!r} failed "
                     f"for group {group_id!r}"
+                    f"{type(exc).__name__}: {exc}"
                 ) from exc
 
             results[name][group_id] = value
@@ -521,6 +523,7 @@ def apply_perturbations(
 
 def augment_csvs_with_metadata(
     metadata_df: pd.DataFrame,
+    columns_to_select=None,
     columns_to_add=[],
     insert_at='right',     # 'left' -> prepend, 'right' -> append
     enrich_params=None,
@@ -557,6 +560,10 @@ def augment_csvs_with_metadata(
         storing, key = os.path.split(path)
 
         df = read(storing,[key])
+        if(columns_to_select is not None):
+            df = df[columns_to_select]
+
+        print(df.columns)
         n_rows = len(df)
 
         # Build the metadata columns (scalar values repeated for all rows)
@@ -622,3 +629,22 @@ def stratified_train_val_split(df, strat_cols, alpha=0.8, random_state=42):
         df_val = df.iloc[val_idx].copy()
 
     return df_train, df_val
+
+def check_sequence_ids(df, seq_col="seqId", vehicle_col="Id"):
+    """Report sequences associated with multiple vehicle IDs."""
+    counts = df.groupby(seq_col)[vehicle_col].nunique()
+    invalid_ids = counts[counts > 1].index
+
+    if len(invalid_ids):
+        print(f"{len(invalid_ids)} conflicting sequences")
+
+        print(
+            df.loc[
+                df[seq_col].isin(invalid_ids),
+                [seq_col, vehicle_col, "sceneId"],
+            ]
+            .drop_duplicates()
+            .head(30)
+        )
+
+    return invalid_ids

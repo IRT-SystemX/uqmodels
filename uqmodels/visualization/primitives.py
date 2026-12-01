@@ -1,9 +1,281 @@
+"""Visualization primitives and utilities.
+
+Provides reusable Matplotlib-based components for:
+- Basic graphical primitives (lines, markers, filled areas).
+- Axis, figure, and colormap management.
+- Composite prediction and uncertainty visualization.
+- Anomaly score visualization and associated utilities.
+"""
+
 import matplotlib.pyplot as plt
 import numpy as np
 from uqmodels.utils import compute_born, propagate, _merge_config, _merge_nested
 
 import matplotlib.dates as mdates
 from matplotlib.colors import LinearSegmentedColormap
+
+
+# ============================================================================
+# Graphical primitives
+# ============================================================================
+
+
+DEFAULT_LINE_CONFIG = {
+    "color": "black",
+    "linestyle": "-",
+    "linewidth": 1.0,
+    "marker": None,
+    "markersize": None,
+    "label": None,
+    "zorder": None,
+}
+
+
+def aux_plot_line(ax, x, y, config=None):
+    """
+    Plot a line (or markers only) on an Axes with configurable style.
+
+    Parameters
+    ----------
+    ax : Axes
+    x, y : array-like
+    config : dict, optional
+        Keys: color, linestyle, linewidth, marker, markersize, label, zorder.
+    """
+    x = np.asarray(x)
+    y = np.asarray(y)
+
+    cfg = DEFAULT_LINE_CONFIG.copy()
+    if config is not None:
+        cfg.update({k: v for k, v in config.items() if v is not None})
+
+    # Filtrer les None pour ne pas polluer ax.plot
+    kwargs = {k: v for k, v in cfg.items() if v is not None}
+    return ax.plot(x, y, **kwargs)
+
+
+DEFAULT_FILL_AREA_CONFIG = {
+    "color": None,
+    "alpha": 0.2,
+    "label": None,
+}
+
+
+DEFAULT_FILL_BETWEEN_CONFIG = {
+    "color": None,
+    "facecolor": None,
+    "alpha": 0.2,
+    "label": None,
+    "interpolate": False,
+    "zorder": None,
+}
+
+
+def aux_fill_between(ax, x, y1, y2, where=None, config=None):
+    """
+    Wrapper around ax.fill_between with configurable style.
+
+    Parameters
+    ----------
+    ax : Axes
+    x, y1, y2 : array-like
+    where : array-like or None
+        Boolean mask for conditional fill.
+    config : dict, optional
+        Style overrides (color, facecolor, alpha, label, interpolate, zorder).
+    """
+    x = np.asarray(x)
+    y1 = np.asarray(y1)
+    y2 = np.asarray(y2)
+
+    kwargs = DEFAULT_FILL_BETWEEN_CONFIG.copy()
+    if config is not None:
+        kwargs.update({k: v for k, v in config.items() if v is not None})
+
+    return ax.fill_between(
+        x,
+        y1,
+        y2,
+        where=where,
+        **kwargs,
+    )
+
+
+def aux_fill_area(ax, x, env_bot, env_top, config=None):
+    """
+    Fill an envelope between two curves on an Axes.
+
+    Parameters
+    ----------
+    ax : Axes
+    x, env_bot, env_top : array-like
+        Coordinates and envelope bounds.
+    config : dict, optional
+        Style overrides (color, alpha, label).
+    """
+    x = np.asarray(x)
+    env_bot = np.asarray(env_bot)
+    env_top = np.asarray(env_top)
+
+    final_cfg = DEFAULT_FILL_AREA_CONFIG.copy()
+    if config is not None:
+        final_cfg.update({k: v for k, v in config.items() if v is not None})
+
+    return ax.fill_between(
+        x,
+        env_bot,
+        env_top,
+        color=final_cfg["color"],
+        alpha=final_cfg["alpha"],
+        label=final_cfg["label"],
+    )
+
+DEFAULT_SCATTER_CONFIG = {
+    "s": 8,
+    "alpha": 0.7,
+    "marker": "o",
+    "color": "steelblue",
+    "color_mode": "auto",
+    "continuous_cmap": "viridis",
+    "categorical_cmap": "tab20",
+    "vmin": None,
+    "vmax": None,
+    "noise_label": -1,
+    "noise_color": "lightgrey",
+    "legend": True,
+    "colorbar": True,
+    "colorbar_label": None,
+    "class_colors": None,
+}
+
+def _resolve_color_mode(labels, mode="auto"):
+    """Resolve the coloring strategy from label type."""
+    if mode not in {"auto", "uniform", "continuous", "categorical"}:
+        raise ValueError(f"Unsupported color mode: {mode}")
+
+    if labels is None:
+        return "uniform"
+
+    if mode != "auto":
+        return mode
+
+    labels = np.asarray(labels)
+
+    if np.issubdtype(labels.dtype, np.number):
+        return "continuous"
+
+    return "categorical"
+
+
+def _scatter_continuous(ax, coords, labels, cfg, style):
+    """Plot samples using a continuous numerical colormap."""
+    artist = ax.scatter(
+        *coords.T,
+        c=np.asarray(labels, dtype=float),
+        cmap=cfg["continuous_cmap"],
+        vmin=cfg["vmin"],
+        vmax=cfg["vmax"],
+        **style,
+    )
+
+    if cfg["colorbar"]:
+        ax.figure.colorbar(
+            artist,
+            ax=ax,
+            label=cfg["colorbar_label"],
+        )
+
+    return [artist]
+
+
+def _scatter_categorical(ax, coords, labels, cfg, style):
+    """Plot samples grouped by categorical labels."""
+    classes = np.unique(labels)
+    cmap = plt.get_cmap(
+        cfg["categorical_cmap"], max(len(classes), 1)
+    )
+
+    class_colors = cfg["class_colors"] or {}
+    artists = []
+
+    for i, cls in enumerate(classes):
+        mask = labels == cls
+        is_noise = cls == cfg["noise_label"]
+
+        color = class_colors.get(
+            cls,
+            cfg["noise_color"] if is_noise else cmap(i),
+        )
+
+        artists.append(
+            ax.scatter(
+                *coords[mask].T,
+                color=color,
+                label="Noise" if is_noise else str(cls),
+                **style,
+            )
+        )
+
+    if cfg["legend"] and artists:
+        ax.legend()
+
+    return artists
+
+def aux_plot_scatter(ax, coords, labels=None, config=None):
+    """Plot 2D or 3D coordinates with configurable coloring.
+
+    Parameters
+    ----------
+    ax : Axes or Axes3D
+    coords : array-like, shape (N, 2) or (N, 3)
+    labels : array-like, shape (N,), optional
+        Numerical values or categorical memberships.
+    config : dict, optional
+        Scatter style and coloring configuration.
+
+    Returns
+    -------
+    artists : list
+        Matplotlib scatter collections.
+    """
+    coords = np.asarray(coords)
+
+    if coords.ndim != 2 or coords.shape[1] not in (2, 3):
+        raise ValueError("Expected coordinates of shape (N, 2|3).")
+
+    if (ax.name == "3d") != (coords.shape[1] == 3):
+        raise ValueError("Axes and coordinate dimensions must match.")
+
+    if labels is not None:
+        labels = np.asarray(labels)
+        if labels.shape != (len(coords),):
+            raise ValueError("labels must have shape (N,).")
+
+    cfg = DEFAULT_SCATTER_CONFIG.copy()
+    cfg.update(config or {})
+
+    mode = _resolve_color_mode(labels, cfg["color_mode"])
+
+    # Separate Matplotlib style from coloring configuration
+    style = {
+        k: v for k, v in cfg.items()
+        if k not in DEFAULT_SCATTER_CONFIG
+        or k in {"s", "alpha", "marker"}
+    }
+
+    if mode == "continuous":
+        return _scatter_continuous(ax, coords, labels, cfg, style)
+
+    if mode == "categorical":
+        return _scatter_categorical(ax, coords, labels, cfg, style)
+
+    return [
+        ax.scatter(*coords.T, color=cfg["color"], **style)
+    ]
+
+# ============================================================================
+# Axes, figures and colors
+# ============================================================================
 
 
 def aux_adjust_axes(ax, x, y_list, ylim=None, x_lim=None, margin=0.05, x_margin=0.5):
@@ -80,7 +352,114 @@ def aux_adjust_axes(ax, x, y_list, ylim=None, x_lim=None, margin=0.05, x_margin=
         ax.set_xlim(x_low, x_high)
     except Exception:
         # Fallback: if anything unexpected happens, don't touch x-limits
-        ax.autoscale(enable=True, axis="x", tight=False)   
+        ax.autoscale(enable=True, axis="x", tight=False)
+
+
+def aux_format_time_axis(ax, x_flag, x_date):
+    """
+    Configure l'axe des x comme temporel et éventuellement applique un formatter.
+    """
+    if x_flag:
+        ax.xaxis_date()
+    if x_date:
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m %H:%M"))
+
+
+def aux_finalize_figure(fig, show_plot=True):
+    """
+    Finalise la figure (tight_layout + show optionnel).
+    """
+    fig.tight_layout()
+    if show_plot:
+        plt.show()
+
+
+def _get_panel_ax(axs, n_dim, n_ctx, idx_dim, idx_ctx):
+    """Sélectionne l'Axes correct dans la grille axs (len(dim) x n_ctx)."""
+    if n_dim == 1 and n_ctx == 1:
+        return axs
+    if n_dim == 1:
+        return axs[idx_ctx]
+    if n_ctx == 1:
+        return axs[idx_dim]
+    return axs[idx_dim, idx_ctx]
+
+
+def provide_cmap(mode="bluetored"):
+    """Generate a bluetored or a cyantopurple cutsom cmap
+
+    Args:
+        mode (str, optional):Values: bluetored' or 'cyantopurple '
+
+    return:
+       Colormap matplotlib
+    """
+    if mode == "bluetored":
+        bluetored = [
+            [0.0, (0, 0, 90)],
+            [0.05, (5, 5, 120)],
+            [0.1, (20, 20, 150)],
+            [0.15, (20, 20, 190)],
+            [0.2, (40, 40, 220)],
+            [0.25, (70, 70, 255)],
+            [0.33, (100, 100, 255)],
+            [0.36, (180, 180, 255)],
+            [0.4, (218, 218, 255)],
+            [0.45, (245, 245, 255)],
+            [0.5, (255, 253, 253)],
+            [0.55, (255, 245, 245)],
+            [0.6, (255, 218, 218)],
+            [0.63, (255, 200, 200)],
+            [0.66, (255, 160, 160)],
+            [0.7, (255, 110, 110)],
+            [0.75, (255, 70, 70)],
+            [0.8, (230, 40, 40)],
+            [0.85, (200, 20, 20)],
+            [0.9, (180, 10, 10)],
+            [0.95, (150, 5, 5)],
+            [1.0, (130, 0, 0)],
+        ]
+        bluetored_cmap = LinearSegmentedColormap.from_list(
+            "bluetored", [np.array(i[1]) / 255 for i in bluetored], N=255
+        )
+        return bluetored_cmap
+    elif mode == "cyantopurple":
+        cyantopurple = [
+            [0.0, (25, 255, 255)],
+            [0.05, (20, 250, 250)],
+            [0.1, (20, 230, 230)],
+            [0.15, (20, 220, 220)],
+            [0.2, (15, 200, 200)],
+            [0.25, (10, 170, 170)],
+            [0.3, (10, 140, 140)],
+            [0.36, (5, 80, 80)],
+            [0.4, (5, 50, 50)],
+            [0.45, (0, 30, 30)],
+            [0.5, (0, 0, 0)],
+            [0.55, (30, 0, 30)],
+            [0.6, (59, 0, 50)],
+            [0.64, (80, 0, 80)],
+            [0.7, (140, 0, 140)],
+            [0.75, (170, 0, 170)],
+            [0.8, (200, 40, 200)],
+            [0.85, (220, 20, 220)],
+            [0.9, (240, 10, 240)],
+            [0.95, (250, 5, 250)],
+            [1.0, (255, 0, 255)],
+        ]
+    else:
+        raise NameError
+
+        cyantopurple_cmap = LinearSegmentedColormap.from_list(
+            "cyantopurple", [np.array(i[1]) / 255 for i in cyantopurple], N=255
+        )
+        return cyantopurple_cmap
+
+
+# ============================================================================
+# Prediction and uncertainty visualization
+# ============================================================================
+
 
 DEFAULT_PLOT_PRED_CONFIG = {
     "truth_line": {  # line for y (true / observed curve)
@@ -105,39 +484,6 @@ DEFAULT_PLOT_PRED_CONFIG = {
         "label": "Observation",
     },
 }
-
-DEFAULT_LINE_CONFIG = {
-    "color": "black",
-    "linestyle": "-",
-    "linewidth": 1.0,
-    "marker": None,
-    "markersize": None,
-    "label": None,
-    "zorder": None,
-}
-
-
-def aux_plot_line(ax, x, y, config=None):
-    """
-    Plot a line (or markers only) on an Axes with configurable style.
-
-    Parameters
-    ----------
-    ax : Axes
-    x, y : array-like
-    config : dict, optional
-        Keys: color, linestyle, linewidth, marker, markersize, label, zorder.
-    """
-    x = np.asarray(x)
-    y = np.asarray(y)
-
-    cfg = DEFAULT_LINE_CONFIG.copy()
-    if config is not None:
-        cfg.update({k: v for k, v in config.items() if v is not None})
-
-    # Filtrer les None pour ne pas polluer ax.plot
-    kwargs = {k: v for k, v in cfg.items() if v is not None}
-    return ax.plot(x, y, **kwargs)
 
 
 DEFAULT_PLOT_PRED_CONFIG = {
@@ -209,6 +555,7 @@ DEFAULT_PLOT_ANOM_CONFIG = {
     }
 }
 
+
 DEFAULT_PLOT_ANOM_CONFIG = {
     "anom_scatter": {
         "color": "magenta",
@@ -240,82 +587,6 @@ def aux_plot_anom(ax, x, y, config=None):
 
     cfg = _merge_config(DEFAULT_PLOT_ANOM_CONFIG, config)
     aux_plot_line(ax, x, y, config=cfg["anom_scatter"])
-
-
-DEFAULT_FILL_AREA_CONFIG = {
-    "color": None,
-    "alpha": 0.2,
-    "label": None,
-}
-
-DEFAULT_FILL_BETWEEN_CONFIG = {
-    "color": None,
-    "facecolor": None,
-    "alpha": 0.2,
-    "label": None,
-    "interpolate": False,
-    "zorder": None,
-}
-
-
-def aux_fill_between(ax, x, y1, y2, where=None, config=None):
-    """
-    Wrapper around ax.fill_between with configurable style.
-
-    Parameters
-    ----------
-    ax : Axes
-    x, y1, y2 : array-like
-    where : array-like or None
-        Boolean mask for conditional fill.
-    config : dict, optional
-        Style overrides (color, facecolor, alpha, label, interpolate, zorder).
-    """
-    x = np.asarray(x)
-    y1 = np.asarray(y1)
-    y2 = np.asarray(y2)
-
-    kwargs = DEFAULT_FILL_BETWEEN_CONFIG.copy()
-    if config is not None:
-        kwargs.update({k: v for k, v in config.items() if v is not None})
-
-    return ax.fill_between(
-        x,
-        y1,
-        y2,
-        where=where,
-        **kwargs,
-    )
-
-
-def aux_fill_area(ax, x, env_bot, env_top, config=None):
-    """
-    Fill an envelope between two curves on an Axes.
-
-    Parameters
-    ----------
-    ax : Axes
-    x, env_bot, env_top : array-like
-        Coordinates and envelope bounds.
-    config : dict, optional
-        Style overrides (color, alpha, label).
-    """
-    x = np.asarray(x)
-    env_bot = np.asarray(env_bot)
-    env_top = np.asarray(env_top)
-
-    final_cfg = DEFAULT_FILL_AREA_CONFIG.copy()
-    if config is not None:
-        final_cfg.update({k: v for k, v in config.items() if v is not None})
-
-    return ax.fill_between(
-        x,
-        env_bot,
-        env_top,
-        color=final_cfg["color"],
-        alpha=final_cfg["alpha"],
-        label=final_cfg["label"],
-    )
 
 
 DEFAULT_PI_PLOT_CONFIG = {
@@ -633,7 +904,10 @@ def aux_plot_confiance(
     aux_adjust_axes(ax, x, [y, y_lower], ylim=ylim, margin=axes_cfg["margin"], x_margin=axes_cfg["x_margin"])
 
 
-# Auxiliar function related to matplot
+# ============================================================================
+# Anomaly matrix visualization
+# ============================================================================
+
 
 def aux_norm_score_inputs(score, f_obs=None, cmap=None):
     """
@@ -814,104 +1088,3 @@ def aux_overlay_true_label_on_data(ax, x, data, true_label, f_obs, color="purple
     for i in range(data.shape[1]):
         mask = true_label[f_obs, i] > 0
         ax.scatter(x[f_obs][mask], data[f_obs, i][mask], color=color)
-
-
-def aux_format_time_axis(ax, x_flag, x_date):
-    """
-    Configure l'axe des x comme temporel et éventuellement applique un formatter.
-    """
-    if x_flag:
-        ax.xaxis_date()
-    if x_date:
-        ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m %H:%M"))
-
-
-def aux_finalize_figure(fig, show_plot=True):
-    """
-    Finalise la figure (tight_layout + show optionnel).
-    """
-    fig.tight_layout()
-    if show_plot:
-        plt.show()
-
-
-def provide_cmap(mode="bluetored"):
-    """Generate a bluetored or a cyantopurple cutsom cmap
-
-    Args:
-        mode (str, optional):Values: bluetored' or 'cyantopurple '
-
-    return:
-       Colormap matplotlib
-    """
-    if mode == "bluetored":
-        bluetored = [
-            [0.0, (0, 0, 90)],
-            [0.05, (5, 5, 120)],
-            [0.1, (20, 20, 150)],
-            [0.15, (20, 20, 190)],
-            [0.2, (40, 40, 220)],
-            [0.25, (70, 70, 255)],
-            [0.33, (100, 100, 255)],
-            [0.36, (180, 180, 255)],
-            [0.4, (218, 218, 255)],
-            [0.45, (245, 245, 255)],
-            [0.5, (255, 253, 253)],
-            [0.55, (255, 245, 245)],
-            [0.6, (255, 218, 218)],
-            [0.63, (255, 200, 200)],
-            [0.66, (255, 160, 160)],
-            [0.7, (255, 110, 110)],
-            [0.75, (255, 70, 70)],
-            [0.8, (230, 40, 40)],
-            [0.85, (200, 20, 20)],
-            [0.9, (180, 10, 10)],
-            [0.95, (150, 5, 5)],
-            [1.0, (130, 0, 0)],
-        ]
-        bluetored_cmap = LinearSegmentedColormap.from_list(
-            "bluetored", [np.array(i[1]) / 255 for i in bluetored], N=255
-        )
-        return bluetored_cmap
-    elif mode == "cyantopurple":
-        cyantopurple = [
-            [0.0, (25, 255, 255)],
-            [0.05, (20, 250, 250)],
-            [0.1, (20, 230, 230)],
-            [0.15, (20, 220, 220)],
-            [0.2, (15, 200, 200)],
-            [0.25, (10, 170, 170)],
-            [0.3, (10, 140, 140)],
-            [0.36, (5, 80, 80)],
-            [0.4, (5, 50, 50)],
-            [0.45, (0, 30, 30)],
-            [0.5, (0, 0, 0)],
-            [0.55, (30, 0, 30)],
-            [0.6, (59, 0, 50)],
-            [0.64, (80, 0, 80)],
-            [0.7, (140, 0, 140)],
-            [0.75, (170, 0, 170)],
-            [0.8, (200, 40, 200)],
-            [0.85, (220, 20, 220)],
-            [0.9, (240, 10, 240)],
-            [0.95, (250, 5, 250)],
-            [1.0, (255, 0, 255)],
-        ]
-    else:
-        raise NameError
-
-        cyantopurple_cmap = LinearSegmentedColormap.from_list(
-            "cyantopurple", [np.array(i[1]) / 255 for i in cyantopurple], N=255
-        )
-        return cyantopurple_cmap
-
-
-def _get_panel_ax(axs, n_dim, n_ctx, idx_dim, idx_ctx):
-    """Sélectionne l'Axes correct dans la grille axs (len(dim) x n_ctx)."""
-    if n_dim == 1 and n_ctx == 1:
-        return axs
-    if n_dim == 1:
-        return axs[idx_ctx]
-    if n_ctx == 1:
-        return axs[idx_dim]
-    return axs[idx_dim, idx_ctx]

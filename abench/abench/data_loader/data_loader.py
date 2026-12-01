@@ -82,8 +82,6 @@ class ABLoader(ABC):
         ABloader = get_ABloader(storing,set_name)
         return(ABloader)
 
-
-
 class ABLoaderGeneric(ABLoader):
     """
     Abstract base class representing a unified interface for train/test data loading,
