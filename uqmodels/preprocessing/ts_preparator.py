@@ -6,11 +6,14 @@ for time series and moving-window representations.
 Main responsibilities
 ---------------------
 - Temporal anchor selection, segment extraction and feature selection.
-- Boundary management through dropping or last-value padding.
+- Boundary management through dropping, padding or last-window overlap.
 - Reusable temporal operators: interpolation, filtering and resampling.
 - Adaptation of operators to different temporal data representations.
 - Composition of segment-specific transformation pipelines.
 - Preservation of temporal provenance and observation coverage.
+- Approximate inverse transformations to original extraction grids.
+- HistoryPreprocessor: windowing, resampling and restoration of
+  variable-length histories through a specialized temporal configuration.
 
 Conventions
 -----------
@@ -19,6 +22,9 @@ Conventions
 - Common integer grid for segment extraction.
 - Half-open extraction intervals [start, end).
 - Possibly fractional source positions after resampling.
+- Padding masks: True identifies positions outside the source support.
+- Mask computation always returns boolean arrays.
+- WindowBatch.padding_mask is None when no padding is present.
 
 Integration
 -----------
@@ -27,17 +33,51 @@ Reuses existing UQModels preprocessing primitives where applicable.
 Model-specific formatting, patching and embedding remain outside its scope.
 """
 
+from dataclasses import dataclass
+from collections.abc import Mapping, Sequence, Callable
+from sklearn.base import BaseEstimator, TransformerMixin
+import numpy as np
+
+
 # =============================================================================
 # 1. Temporal Data Structures
 # =============================================================================
 
-from dataclasses import dataclass
-from collections.abc import Mapping, Sequence, Callable
-import numpy as np
+def compute_padding_mask(positions, bounds) -> np.ndarray:
+    """Identify temporal positions outside the source support.
+
+    Bounds follow the half-open interval convention [start, end).
+    """
+    positions = np.asarray(positions)
+    bounds = np.asarray(bounds)
+
+    return (
+        (positions < bounds[:, :1])
+        | (positions > bounds[:, 1:] - 1)
+    )
+
 
 @dataclass(frozen=True)
 class WindowBatch:
-    """Temporal windows with source provenance and observation coverage."""
+    """Temporal windows with source provenance and observation coverage.
+
+    Attributes
+    ----------
+    values : ndarray of shape (N, L, D)
+        Window values on the current temporal grid.
+    source_positions : ndarray of shape (N, L)
+        Temporal coordinates in the original source reference system,
+        including nominal positions introduced by padding.
+    bounds : ndarray of shape (N, 2)
+        Actual source intervals using the half-open convention [start, end).
+        Excludes padded positions and remains unchanged across transformations.
+    observed_fraction : ndarray of shape (N, D_source)
+        Fraction of finite observations per source feature on the initial
+        extraction grid, excluding padding. Preserved across transformations.
+    padding_mask : ndarray of bool of shape (N, L) or None
+        Identifies positions outside the actual source support.
+        None indicates that no padding is present."""
+
 
     values: np.ndarray             # (N, L, D)
     source_positions: np.ndarray   # (N, L), possibly fractional
@@ -48,7 +88,26 @@ class WindowBatch:
 
 @dataclass(frozen=True)
 class TemporalBatch:
-    """Named window batches sharing a common temporal anchor axis."""
+    """Named window batches sharing a common temporal anchor axis.
+
+    Attributes
+    ----------
+    segments : dict[str, WindowBatch]
+        Named temporal representations extracted from one or multiple
+        sources. Each segment may have its own temporal resolution
+        and feature dimension.
+    anchors : ndarray of shape (N,)
+        Global temporal indices used as reference points for segment
+        extraction.
+
+    Notes
+    -----
+    All segments share the same number and ordering of anchors.
+    Their temporal positions, bounds and transformations may differ.
+
+    Anchors are preserved across forward and inverse transformations.
+    Empty temporal batches are not supported.
+    """
 
     segments: dict[str, WindowBatch]
     anchors: np.ndarray  # (N,)
@@ -204,36 +263,34 @@ from dataclasses import dataclass, replace
 
 @dataclass(frozen=True)
 class ApplyToWindows:
-    """Apply a sequence of temporal operators independently to each window."""
+    """Apply temporal transformations while preserving window provenance."""
 
     transforms: tuple[TemporalTransform, ...]
 
     def __call__(self, batch: WindowBatch) -> WindowBatch:
         if not len(batch.values):
-            return batch
+            raise ValueError("Cannot transform an empty WindowBatch.")
 
         positions, values = [], []
 
-        for i, (x, y) in enumerate(
-            zip(batch.source_positions, batch.values)
-        ):
-            # Exclude padded positions
-            if batch.padding_mask is not None:
-                valid = ~batch.padding_mask[i]
-                x, y = x[valid], y[valid]
-
-            # Apply the transformation pipeline
+        for x, y in zip(batch.source_positions, batch.values):
             for transform in self.transforms:
                 x, y = transform(x, y)
 
             positions.append(x)
             values.append(y)
 
+        positions = np.stack(positions)
+        values = np.stack(values)
+
+        # Update padding according to the transformed temporal grid
+        padding_mask = compute_padding_mask(positions, batch.bounds)
+
         return replace(
             batch,
-            values=np.stack(values),
-            source_positions=np.stack(positions),
-            padding_mask=None,
+            values=values,
+            source_positions=positions,
+            padding_mask=padding_mask if padding_mask.any() else None,
         )
 
 
@@ -250,16 +307,32 @@ class TemporalPreprocessor(BaseEstimator, TransformerMixin):
     ----------
     segments : sequence of TemporalSegment
         Named temporal segment specifications.
-    stride : int
+    stride : int, default=1
         Distance between automatically generated anchors.
-    boundary_policy : {"drop", "pad_last"}
-        Drop incomplete segments or extend their right boundary
-        by repeating the last available observation.
+    boundary_policy : {"drop", "pad_last", "overlap_last"}, default="drop"
+        Boundary handling strategy:
+
+        - "drop": discard incomplete windows.
+        - "pad_last": preserve the regular anchor grid and extend incomplete
+        windows by repeating the last available source observation.
+        Multiple terminal windows may require padding when the stride
+        is smaller than the window size.
+        - "overlap_last": shift the terminal anchor to extract a complete
+        window aligned with the source boundary.
 
     Notes
     -----
     Stateless processing of single or multiple time-aligned sources.
-    Segment transformations are applied after extraction and padding.
+
+    Segment transformations preserve temporal provenance, including
+    source coordinates, actual bounds and padding information.
+
+    Inverse transformation restores the nominal extraction grids.
+    It may be approximate due to information loss during forward
+    transformations.
+
+    Empty temporal representations are not supported.
+    Forward and inverse transformations require at least one valid anchor.
     """
 
     def __init__(
@@ -408,8 +481,13 @@ class TemporalPreprocessor(BaseEstimator, TransformerMixin):
     # Window extraction
     # -------------------------------------------------------------------------
 
+    @staticmethod
+    def _segment_positions(s: TemporalSegment, anchors: np.ndarray):
+        """Build the nominal temporal grid of a segment."""
+        return anchors[:, None] + np.arange(s.start, s.end, s.step)
+
     def _extract_segment(self, s, a, anchors, source_range):
-        """Extract a WindowBatch with optional right padding."""
+        """Extract windows while preserving their nominal temporal grid."""
 
         lo, hi = source_range
 
@@ -417,27 +495,27 @@ class TemporalPreprocessor(BaseEstimator, TransformerMixin):
             (anchors + s.start, anchors + s.end)
         )
 
-        if self.boundary_policy != "pad_last" and np.any(bounds[:, 1] > hi):
-            raise ValueError(f"Incomplete segment: {s.name!r}.")
-
         if np.any(bounds[:, 0] < lo) or np.any(bounds[:, 0] >= hi):
             raise ValueError(f"Invalid segment start: {s.name!r}.")
 
-        if self.boundary_policy == "drop" and np.any(bounds[:, 1] > hi):
+        if self.boundary_policy != "pad_last" and np.any(bounds[:, 1] > hi):
             raise ValueError(f"Incomplete segment: {s.name!r}.")
 
         if s.features is not None:
             a = a[:, s.features]
 
-        # Source positions and right padding
-        positions = anchors[:, None] + np.arange(s.start, s.end, s.step)
-        padding_mask = positions >= hi
+        # Nominal temporal positions
+        positions = self._segment_positions(s, anchors)
+        padding_mask = compute_padding_mask(positions, bounds)
 
-        positions = np.minimum(positions, hi - 1)
+        # Clip extraction indices without modifying the temporal grid
+        indices = np.minimum(positions, hi - 1) - lo
+        values = a[indices]
+
+        # Preserve actual source bounds
         bounds[:, 1] = np.minimum(bounds[:, 1], hi)
 
-        # Extract values and compute original observation coverage
-        values = a[positions - lo]
+        # Observation coverage over non-padded positions
         observed = np.isfinite(values) & ~padding_mask[..., None]
 
         observed_fraction = (
@@ -450,6 +528,44 @@ class TemporalPreprocessor(BaseEstimator, TransformerMixin):
             source_positions=positions,
             bounds=bounds,
             observed_fraction=observed_fraction,
+            padding_mask=padding_mask if padding_mask.any() else None,
+        )
+    
+    def _inverse_segment(
+        self,
+        s: TemporalSegment,
+        batch: WindowBatch,
+        anchors: np.ndarray,
+    ) -> WindowBatch:
+        """Map segment values back to their nominal extraction grid."""
+
+        # Restore the original extraction grid
+        positions = self._segment_positions(s, anchors)
+
+        # Interpolate each window onto its original grid
+        values = np.empty(
+            (*positions.shape, batch.values.shape[-1]),
+            dtype=float,
+        )
+
+        for i, (x, y) in enumerate(
+            zip(batch.source_positions, batch.values)
+        ):
+            _, values[i] = interpolate(
+                x,
+                y,
+                xnew=positions[i],
+                nan_policy="propagate",
+                extrapolate=False,
+            )
+
+        # Restore the padding mask
+        padding_mask = compute_padding_mask(positions, batch.bounds)
+
+        return replace(
+            batch,
+            values=values,
+            source_positions=positions,
             padding_mask=padding_mask if padding_mask.any() else None,
         )
 
@@ -482,6 +598,27 @@ class TemporalPreprocessor(BaseEstimator, TransformerMixin):
             and after.padding_mask.shape != after.values.shape[:2]
         ):
             raise ValueError("Invalid padding mask shape.")
+        
+        # Validate temporal coordinates
+        positions = after.source_positions
+
+        if not np.all(np.isfinite(positions)):
+            raise ValueError("Temporal positions must be finite.")
+
+        if np.any(np.diff(positions, axis=1) <= 0):
+            raise ValueError("Temporal positions must be strictly increasing.")
+
+        # Validate padding consistency
+        expected_padding = compute_padding_mask(after.source_positions,after.bounds)
+
+        actual_padding = (
+            after.padding_mask
+            if after.padding_mask is not None
+            else np.zeros_like(positions, dtype=bool)
+        )
+
+        if not np.array_equal(actual_padding, expected_padding):
+            raise ValueError("Padding mask is inconsistent with temporal bounds.")
 
     # -------------------------------------------------------------------------
     # Processing pipeline
@@ -504,6 +641,12 @@ class TemporalPreprocessor(BaseEstimator, TransformerMixin):
         else:
             anchors = self._as_anchors(anchors)
 
+        # Reject empty temporal representations
+        if not anchors.size:
+            raise ValueError(
+                "No valid anchors for the given sources and segment configuration."
+            )
+
         batches = {}
 
         for s in self.segments:
@@ -522,3 +665,108 @@ class TemporalPreprocessor(BaseEstimator, TransformerMixin):
             batches[s.name] = batch
 
         return TemporalBatch(batches, anchors)
+    
+    def inverse_transform(self, batch: TemporalBatch) -> TemporalBatch:
+        """Map temporal representations back to their extraction grids.
+
+        The inverse transformation may be approximate due to information
+        loss introduced by forward transformations.
+
+        Preserve window boundaries, anchors and temporal provenance.
+        No window aggregation or semantic interpretation is performed.
+        """
+        self._validate_config()
+
+        if not isinstance(batch, TemporalBatch):
+            raise TypeError("Expected a TemporalBatch.")
+
+        anchors = self._as_anchors(batch.anchors)
+        if not anchors.size:
+            raise ValueError("Cannot inverse-transform an empty TemporalBatch.")
+        segments = {s.name: s for s in self.segments}
+
+        if batch.segments.keys() - segments.keys():
+            raise ValueError("Unknown segment in TemporalBatch.")
+
+        batches = {}
+
+        for name, window_batch in batch.segments.items():
+            if len(window_batch.values) != len(anchors):
+                raise ValueError(f"Inconsistent anchor axis: {name!r}.")
+
+            batches[name] = self._inverse_segment(
+                segments[name],
+                window_batch,
+                anchors,
+            )
+
+        return TemporalBatch(batches, anchors)
+
+# ---------------------------------------------------------------------------
+# Specialized temporal processors — History windowing and restoration
+# ---------------------------------------------------------------------------
+
+class HistoryPreprocessor(BaseEstimator, TransformerMixin):
+    """Build and restore resampled history windows with optional overlap."""
+
+    def __init__(
+        self,
+        window_size=1000,
+        target_size=240,
+        anti_alias=True,
+        boundary_policy="overlap_last",
+        stride=None,
+    ):
+        self.window_size = window_size
+        self.target_size = target_size
+        self.anti_alias = anti_alias
+        self.boundary_policy = boundary_policy
+        self.stride = stride
+
+    @property
+    def effective_stride(self) -> int:
+        """Return the effective stride, defaulting to non-overlapping windows."""
+        stride = self.window_size if self.stride is None else self.stride
+
+        if not 0 < stride <= self.window_size:
+            raise ValueError("stride must be in (0, window_size].")
+
+        return stride
+
+    def fit(self, X=None, y=None):
+        return self
+
+    def _build_preprocessor(self, history_length):
+        """Configure temporal processing for a given history length."""
+        return TemporalPreprocessor(
+            segments=[
+                TemporalSegment(
+                    name="history",
+                    start=0,
+                    end=min(self.window_size, history_length),
+                    transforms=(
+                        ApplyToWindows((
+                            Interpolate(),
+                            Resample(
+                                target_size=self.target_size,
+                                anti_alias=self.anti_alias,
+                            ),
+                        )),
+                    ),
+                ),
+            ],
+            stride=self.effective_stride,
+            boundary_policy=self.boundary_policy,
+        )
+
+    def transform(self, X) -> TemporalBatch:
+        """Extract and resample history windows."""
+        return self._build_preprocessor(len(X)).transform(X)
+
+    def inverse_transform(
+        self,
+        batch: TemporalBatch,
+        history_length: int,
+    ) -> TemporalBatch:
+        """Restore the original temporal extraction grids."""
+        return self._build_preprocessor(history_length).inverse_transform(batch)

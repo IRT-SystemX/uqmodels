@@ -720,3 +720,161 @@ def stack_iterable_output_old(batch_iterable, stack_fn=np.concatenate):
             if(len(stack_output)==1):
                 stack_output = stack_output[0]
         return stack_output
+    
+
+def _apply_quantization(
+    df: pd.DataFrame,
+    quantize: Mapping[str, Any],
+    *,
+    cat_prefix: str,
+) -> pd.DataFrame:
+    """Apply categorical encoding to selected columns."""
+
+    for col, spec in quantize.items():
+        if col not in df.columns:
+            raise KeyError(f"Cannot categorize missing column {col!r}")
+
+        if (
+            isinstance(spec, tuple)
+            and len(spec) == 2
+            and isinstance(spec[0], str)
+        ):
+            mode, qspec = spec
+        else:
+            mode, qspec = "quantile", spec
+
+        try:
+            name, values = categorize_series(
+                df[col],
+                qspec,
+                mode=mode,
+                cat_prefix=cat_prefix,
+                colname=col,
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"Categorization failed for column {col!r} "
+                f"(mode={mode!r})"
+            ) from exc
+
+        if name in df.columns:
+            raise ValueError(
+                f"Categorization would overwrite column {name!r}"
+            )
+
+        if (
+            not isinstance(values, pd.Series)
+            or not values.index.equals(df.index)
+        ):
+            raise ValueError(
+                f"Categorization of {col!r} changed the row index"
+            )
+
+        df[name] = values
+
+    return df
+
+def categorize_series(
+    s: pd.Series,
+    spec: Optional[Sequence[float | Hashable]] = None,   # new generic name
+    *,
+    mode: Literal["quantile", "boundary", "vocab","pattern"] = "quantile",
+    cat_prefix: str,
+    colname: str,
+    include_lowest: bool = True,
+    right: bool = True,
+    expand_outside: bool = True
+    ) -> tuple[str, pd.Series]:
+    """
+    Categorize a pandas Series into ordinal integer classes (1..K).
+
+    Modes
+    -----
+    - "quantile": `spec` is quantiles in [0,1] → uses pd.qcut(..., duplicates="drop")
+    - "boundary": `spec` is numeric boundaries → uses pd.cut(..., include_lowest, right)
+                  if expand_outside=True, extend to (-inf, +inf)
+    - "vocab":   `spec` is a sequence of *unique tokens* → map token -> 1..K
+                 Unseen tokens / missing -> <NA>
+
+    Returns
+    -------
+    (output_name, categorized_series[Int64])
+    """
+
+    n = len(s)
+    name = f"{cat_prefix}{colname}"
+    na_series = pd.Series(pd.array([pd.NA] * n, dtype="Int64"), index=s.index)
+
+    if mode == "quantile":
+        q = np.asarray(spec, dtype=float)
+        q = np.clip(q, 0.0, 1.0)
+        # enforce strict monotonicity
+        q = q[np.concatenate(([True], np.diff(q) > 0))]
+        if q.size < 2:
+            return name, na_series
+        try:
+            cats = pd.qcut(s, q=q, labels=False, duplicates="drop")
+            out = (cats.astype(float) + 1).astype("Int64")
+        except ValueError:
+            out = na_series
+
+    elif mode == "boundary":
+        edges = np.asarray(spec, dtype=float)
+        # strictly increasing
+        edges = edges[np.concatenate(([True], np.diff(edges) > 0))]
+        if edges.size < 2:
+            return name, na_series
+        if expand_outside:
+            if np.isfinite(edges[0]):   edges = np.concatenate(([-np.inf], edges))
+            if np.isfinite(edges[-1]):  edges = np.concatenate((edges, [np.inf]))
+        cats = pd.cut(s, bins=edges, labels=False, include_lowest=include_lowest, right=right)
+        out = (cats.astype(float) + 1).astype("Int64")
+
+    elif mode == "vocab":
+        # --- token -> id mapping (1..K), preserving order & uniqueness --- #
+        # remove missing in spec and keep first occurrence only
+        seen, vocab = set(), []
+        for tok in (spec or []):
+            if tok is pd.NA or tok is None:  # skip missing tokens in spec
+                continue
+            if tok not in seen:
+                seen.add(tok)
+                vocab.append(tok)
+        if len(vocab) == 0:
+            return name, na_series
+
+        mapping = {tok: i + 1 for i, tok in enumerate(vocab)}  # 1-based classes
+        # map tokens in s → integers; unknowns/missing → <NA>
+        out = s.map(mapping).astype("Int64")
+    elif mode == "pattern":
+        # `spec` must be a dict {pattern: weight}
+        if not isinstance(spec, Mapping) or not spec:
+            raise TypeError('spec shoulh be Mapping')
+        # Case-insensitive, substring match, count max once per pattern
+        flags = re.IGNORECASE
+
+        compiled = []
+        for pat, w in spec.items():
+            p = re.escape(str(pat))          # literal substring
+            creg = re.compile(p, flags=flags)
+            compiled.append((creg, float(w)))
+
+        s_str = s.astype("string")
+        total = pd.Series(0.0, index=s.index)
+
+        for creg, w in compiled:
+            m = s_str.str.contains(creg, na=False)    # True if present at least once
+            total = total.add(m.astype(float) * w, fill_value=0.0)
+
+        total = total.mask(s_str.isna(), other=np.nan)
+
+        # If sums are integer-valued, return Int64; else Float64
+        if all(isinstance(v, (int,float)) and float(v).is_integer() for v in spec.values()) \
+        and (total.dropna() % 1 == 0).all():
+            out = total.round().astype("Int64")
+        else:
+            out = total.astype("Float64")
+    else:
+        raise ValueError("`mode` must be 'quantile', 'boundary', or 'vocab'.")
+
+    return name, out

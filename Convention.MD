@@ -30,6 +30,11 @@ Ensure:
 **Component hierarchy:**  
 `Block` → `SubNet` → `Model` → `Builder`
 
+**Objet:**
+- Wrapper : simplifie la configuration et l'utilisation sans modifier le contrat de représentation.
+- Adapter : assure explicitement une conversion entre différents contrats de représentation.
+- Processor : applique une transformation fonctionnelle aux données.
+- Estimator : applique une inference basé sur un apprentissage pour produire un résultat.
 
 ## 1️ General Naming Rules
 

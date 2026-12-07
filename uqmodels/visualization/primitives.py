@@ -1088,3 +1088,5 @@ def aux_overlay_true_label_on_data(ax, x, data, true_label, f_obs, color="purple
     for i in range(data.shape[1]):
         mask = true_label[f_obs, i] > 0
         ax.scatter(x[f_obs][mask], data[f_obs, i][mask], color=color)
+
+

@@ -279,6 +279,91 @@ def handle_nan(y):
         y[j] = v
     return y
 
+def _resolve_interpolation_grid(x, xnew, time_structure):
+    """Resolve the target grid and interpolation mode."""
+
+    if xnew is not None:
+        return xnew, False, 0
+
+    if time_structure is None:
+        return x, True, 0
+
+    delta = time_structure.get("delta", default_value=1)
+    precision = time_structure.get("precision", default_value=0)
+    frequence = time_structure.get("frequence", default_value=1)
+
+    xnew = pre_struc.get_regular_step_scale(
+        delta=delta * frequence,
+        range_=(x[-1] - x[0]),
+        time_offset=x[0],
+    )
+
+    return xnew, False, precision
+
+def _build_interpolator(
+    x,
+    y,
+    method="linear",
+    nan_policy="omit",
+    extrapolate=True,
+):
+    """Build a univariate interpolator with explicit boundary and NaN policies."""
+
+    if nan_policy not in ("omit", "propagate"):
+        raise ValueError(f"Unsupported NaN policy: {nan_policy!r}.")
+
+    # Preserve historical interpolation behavior
+    if nan_policy == "omit":
+        observed = ~np.isnan(y)
+
+        return interp1d(
+            x[observed],
+            y[observed],
+            kind=method,
+            bounds_error=False,
+            fill_value="extrapolate" if extrapolate else np.nan,
+        )
+
+    # Identify contiguous observation regions
+    observed = ~np.isnan(y)
+    edges = np.diff(np.r_[False, observed, False].astype(int))
+
+    starts = np.flatnonzero(edges == 1)
+    ends = np.flatnonzero(edges == -1)
+
+    def evaluate(xnew):
+        xnew = np.asarray(xnew)
+        result = np.full(xnew.shape, np.nan, dtype=float)
+
+        for lo, hi in zip(starts, ends):
+            nodes = x[lo:hi]
+            values = y[lo:hi]
+
+            if len(nodes) == 1:
+                result[xnew == nodes[0]] = values[0]
+                continue
+
+            mask = (xnew >= nodes[0]) & (xnew <= nodes[-1])
+
+            if extrapolate:
+                if lo == 0:
+                    mask |= xnew < nodes[0]
+                if hi == len(x):
+                    mask |= xnew > nodes[-1]
+
+            f = interp1d(
+                nodes,
+                values,
+                kind=method,
+                bounds_error=False,
+                fill_value="extrapolate" if extrapolate else np.nan,
+            )
+
+            result[mask] = f(xnew[mask])
+
+        return result
+
+    return evaluate
 
 def interpolate(
     x,
@@ -288,77 +373,142 @@ def interpolate(
     type_interpolation="linear",
     fill_values=None,
     moving_average=False,
-):
-    """Drop nan values & perform 'interpolation' interpolation from [x,y]  to [xnew,ynew]
-        if xnew is none, compute xnew from time_structure
+    *,
+    axis=0,
+    nan_policy="omit",
+    extrapolate=True,
+    ):
+    """Interpolate univariate or multivariate time series.
 
-        if moving_average=True perform "interpolate moving average" using int(len(xnew)/len(x))= M
-        in order to perform mean of M interpolated point evenly distributed for each step.
+        Interpolate values onto a target temporal grid or fill missing values
+        while preserving the original grid. Supports configurable missing-value
+        handling and extrapolation.
 
-    Args:
-        x (array): X_axis
-        y (array): Y_axis (values)
-        xnew (array): new X_axis
-        moving_average (bool, optional): Perform moving average 'interpolation'.
+        Parameters
+        ----------
+        x : array-like of shape (n_steps,) or None
+            Source temporal coordinates. If None, use sequential indices.
+        y : array-like
+            Source values, with the temporal dimension specified by `axis`.
+        xnew : array-like or None, default=None
+            Target temporal coordinates. If None, derive the grid from
+            `time_structure` or preserve the original grid.
+        time_structure : object or None, default=None
+            Temporal configuration used to generate a regular target grid
+            when `xnew` is not provided.
+        type_interpolation : str or int, default="linear"
+            Interpolation method supported by scipy.interpolate.interp1d.
+        fill_values : optional
+            Legacy parameter, retained for backward compatibility.
+        moving_average : bool, default=False
+            Apply the legacy averaging scheme over multiple interpolated
+            evaluations, based on the source-to-target sampling ratio.
+        axis : int, default=0
+            Temporal axis of multidimensional input values.
+        nan_policy : {"omit", "propagate"}, default="omit"
+            Missing-value handling strategy:
+            - "omit": ignore NaN values and interpolate across missing regions.
+            - "propagate": preserve missing regions and interpolate only
+            within contiguous observed regions.
+        extrapolate : bool, default=True
+            Allow extrapolation beyond the interpolation support.
+            If False, return NaN outside this support.
 
-    Returns:
-        ynew: new interpolated Y_axis
-    """
+        Returns
+        -------
+        xnew : ndarray of shape (n_target_steps,)
+            Target temporal coordinates.
+        ynew : ndarray
+            Interpolated values, preserving all non-temporal dimensions.
+
+        Notes
+        -----
+        When neither `xnew` nor `time_structure` is provided, only missing
+        values are processed and the original temporal grid is preserved.
+
+        For backward compatibility, this operation may modify univariate
+        NumPy inputs in place.
+        """
+
+    # Multidimensional handling: apply univariate interpolation independently
+    y = np.asarray(y)
+
+    if y.ndim > 1:
+        # Move the temporal axis first and flatten non-temporal dimensions
+        values = np.moveaxis(y, axis, 0)
+        shape = values.shape
+        flattened = values.reshape(shape[0], -1)
+        interpolated = []
+
+        # Apply univariate interpolation to each flattened signal
+        for signal in flattened.T:
+            new_x, new_y = interpolate(
+                x,
+                signal.copy(),
+                xnew=xnew,
+                time_structure=time_structure,
+                type_interpolation=type_interpolation,
+                fill_values=fill_values,
+                moving_average=moving_average,
+                nan_policy=nan_policy,
+                extrapolate=extrapolate,
+            )
+
+            interpolated.append(new_y)
+
+        # Restore non-temporal dimensions and original axis ordering
+        result = np.column_stack(interpolated)
+        result = result.reshape(len(new_x), *shape[1:])
+
+        return new_x, np.moveaxis(result, 0, axis)
+    
+    # Univariate handling: initialize source and target temporal grids
     if x is None:
         x = np.arange(len(y))
 
+    # Legacy fill value initialization
     if fill_values is None:
         fill_values = np.nanmean(y, axis=0)
 
-    only_fill_nan = False
-    if (time_structure is None) and (xnew is None):
-        only_fill_nan = True
-        xnew = x
-
-    precision = 0
-    if xnew is None:
-        # Interpolation de la série avec prise en compte de l'échantillonage théorique selon la time structure
-        if time_structure is None:
-            print("time_structure is None")
-            raise ValueError
-
-        delta = time_structure.get("delta", default_value=1)
-        # If precision and frequence are provided, else default_value
-        precision = time_structure.get("precision", default_value=0)
-        frequence = time_structure.get("frequence", default_value=1)
-
-        new_time_step = delta * frequence
-
-        xnew = pre_struc.get_regular_step_scale(
-            delta=new_time_step, range_=(x[-1] - x[0]), time_offset=x[0]
-        )
-
-    # Ignore Nan values
-    nan_flag = np.isnan(y)
-
-    # ration of moding average
-    ynew = np.zeros(len(xnew))
-    f = interp1d(
-        x[~nan_flag], y[~nan_flag], type_interpolation, fill_value="extrapolate"
+    # Resolve target grid and interpolation mode
+    xnew, only_fill_nan, precision = _resolve_interpolation_grid(
+        x, xnew, time_structure
     )
 
+    # Identify missing observations and initialize output
+    nan_flag = np.isnan(y)
+    ynew = np.zeros(len(xnew))
+
+    # Build the numerical interpolator according to NaN and extrapolation policies
+    f = _build_interpolator(
+        x,
+        y,
+        method=type_interpolation,
+        nan_policy=nan_policy,
+        extrapolate=extrapolate,
+    )
+
+    # Fill missing values while preserving the original grid and observations
     if only_fill_nan:
         ynew = y
         ynew[nan_flag] = f(xnew[nan_flag])
 
+    # Evaluate the interpolator on the target grid
     else:
         ynew = np.zeros(len(xnew))
 
-        # ratio of moving average
+        # Determine the averaging ratio from the sampling ratio
         ratio = 1
         if moving_average:
             ratio = int(len(x) / len(xnew))
             if ratio < 1:
                 ratio = 1
 
+        # Average interpolated evaluations over shifted target grids
         for i in range(ratio):
             ynew += f(xnew - (i * xnew[0]) / ratio) / ratio
 
+        # Apply optional numerical rounding
         if precision > 0:
             ynew = np.round(ynew, -int(np.floor(np.log10(precision))))
 

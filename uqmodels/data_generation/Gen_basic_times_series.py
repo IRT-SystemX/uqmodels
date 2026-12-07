@@ -12,6 +12,7 @@ from uqmodels.preprocessing.preprocessing import rolling_statistics
 rng = np.random.RandomState(42)
 
 
+
 def attack_mean(y: np.ndarray,
                 loc: np.ndarray,
                 dim: Sequence[int] = (0,),
@@ -42,6 +43,18 @@ def attack_var(y: np.ndarray,
         noise = rng.normal(0, f * 0.2, len_)
         noise = np.maximum(np.minimum(noise, ext_max), ext_min)
         y[loc, d] += noise
+    return y
+
+def attack_bias(
+    y: np.ndarray,
+    loc: np.ndarray,
+    dim: Sequence[int] = (0,),
+    f: float = 1.0) -> np.ndarray:
+    """Apply a constant offset over selected time steps and features."""
+
+    y = np.copy(y)
+    y[np.ix_(loc, dim)] += f
+
     return y
 
 
@@ -284,3 +297,119 @@ def core_gen(
 def generate_default(dict_params=dict()):
     dict_data = core_gen(**dict_params)
     return dict_data
+
+
+# -----------------------------
+# 8. Generation à revoir avec un refactoring de data_generation
+# -----------------------------
+
+def generate_history(
+    n_steps: int = 2500,
+    seed: int | None = None,
+    noise_std: float = 0.05,
+    variability: float = 0.2,
+    ) -> np.ndarray:
+    """Generate a nominal history with randomized oscillatory patterns.
+
+    variability controls inter-history variations in amplitude,
+    period and baseline, while preserving cross-feature dependencies.
+    """
+    if not 0 <= variability < 1:
+        raise ValueError("variability must be in [0, 1).")
+
+    rng = np.random.default_rng(seed)
+    t = np.arange(n_steps)
+
+    # Randomized signal parameters
+    phases = rng.uniform(0, 2 * np.pi, size=3)
+
+    periods = np.array([200, 300, 80]) * rng.uniform(
+        1 - variability, 1 + variability, size=3
+    )
+
+    amplitudes = np.array([1.0, 0.7, 0.2]) * rng.uniform(
+        1 - variability, 1 + variability, size=3
+    )
+
+    offsets = rng.uniform(-variability, variability, size=3)
+
+    # Primary oscillatory signals
+    x1 = amplitudes[0] * np.sin(
+        2 * np.pi * t / periods[0] + phases[0]
+    ) + offsets[0]
+
+    x2 = amplitudes[1] * np.cos(
+        2 * np.pi * t / periods[1] + phases[1]
+    ) + offsets[1]
+
+    # Conditional signal with additional temporal dynamics
+    x3 = (
+        0.5 * x1
+        - 0.3 * x2
+        + amplitudes[2] * np.sin(
+            2 * np.pi * t / periods[2] + phases[2]
+        )
+        + offsets[2]
+    )
+
+    # Observation noise
+    X = np.column_stack([x1, x2, x3])
+    X += rng.normal(0, noise_std, X.shape)
+
+    return X
+
+def inject_anomalies(
+    X: np.ndarray,
+    attacks: Sequence[AttackSpec],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Apply anomaly specifications and return feature-level labels."""
+
+    X_attacked = apply_attacks(X, attacks)
+
+    labels = (X_attacked != X).astype(int)
+
+    return X_attacked, labels
+
+def generate_histories(
+    n_steps: int = 50_000,
+    history_length_range: tuple[int, int] = (500, 5000),
+    seed: int = 42,
+    **history_kwargs,
+) -> list[np.ndarray]:
+    """Generate nominal histories within a fixed temporal budget."""
+
+    rng = np.random.default_rng(seed)
+    min_length, max_length = history_length_range
+
+    if not 0 < min_length <= max_length:
+        raise ValueError("Invalid history length range.")
+
+    if n_steps < min_length:
+        raise ValueError("Temporal budget is below minimum history length.")
+
+    histories = []
+    remaining = n_steps
+
+    while remaining > 0:
+        length = min(
+            int(rng.integers(min_length, max_length + 1)),
+            remaining,
+        )
+
+        # Avoid generating a final undersized history
+        if 0 < remaining - length < min_length:
+            if remaining <= max_length:
+                length = remaining
+            else:
+                length = remaining - min_length
+
+        history = generate_history(
+            n_steps=length,
+            seed=int(rng.integers(0, 2**32)),
+            **history_kwargs,
+        )
+
+        histories.append(history)
+        remaining -= length
+
+    return histories

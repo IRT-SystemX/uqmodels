@@ -84,6 +84,7 @@ class Preprocessor(Processor):
             new_query = copy.copy(query)
             query["name"] = self.name
             self.save(new_query)
+        return(self)
 
     def transform(self, data=None, query={}):
         """Apply Preprocessor to data

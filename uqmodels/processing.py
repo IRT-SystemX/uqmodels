@@ -475,7 +475,6 @@ class Cache_manager:
 
 # Processor ##################################
 
-
 class Processor:
     def __init__(self, name="processor", cache=None, update_query=None, **kwargs):
         """Processor class : that aim to process data in a (fit/transform) scheme and hold a cache manager
@@ -516,6 +515,7 @@ class Processor:
         """
         # Fit processor using train_data
         self.is_fitted = True
+        return(self)
 
     def transform(self, data=None):
         """Apply Processor to data
@@ -675,6 +675,7 @@ class Pipeline(BaseEstimator):
                 data = processor.transform(data, q)
                 # Update query
                 q = processor.update_query(q)
+        return(self)
 
     def transform(self, query_or_list):
         """Apply a pipeline with data_loader and a list of processor to a query o a list of query provide a generator

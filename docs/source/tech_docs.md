@@ -150,7 +150,19 @@ The library is trying to implement reusable modular building blocks within new U
 ML_estimator/Random_forest_UQ.py or DL_estimator/Neural_network_UQ.py implementing respectively
 an Random_forest_UQ UQEstimator based on scikit-learn, and a Neural_network_UQ wrapper based on tensorflow which is used to instantiates both MLP and advanced deep-models (LSTM-ED/Transformer-ED).
 
-4. Processing/Preprocessing : Dataloader(query)-> data -> Processor(data,query)-> Processed data
+4. Task formalization and workflow construction
+
+In addition to generic processing and estimation interfaces, UQModels provides a task-oriented framework to facilitate the formalization of Machine Learning problems and their integration into modeling workflows.
+
+The task_processing module bridges representation processing and modelization by defining learning relationships, preparing task-specific datasets and composing processing and estimation components.
+
+Predefined task implementations provide reusable workflow templates, while generic task contracts support the development of custom tasks and UQModel implementations.
+
+This framework complements the object-oriented execution interfaces by introducing a functional perspective on Machine Learning workflow construction.
+
+See the Task Formalization documentation for architectural details, core contracts and available task implementations.
+
+5. Processing/Preprocessing : Dataloader(query)-> data -> Processor(data,query)-> Processed data
 In order to facilitate the application and harmonisation of demonstrators, UQmodels provides some minor functionality in order to produce processing pipeline that wrap Dataloader & Processor, to cover the start of the datascience chain (data loading and well thought-out scrit applications).
 The hidden aim of these pipelines is also to encourage the pre-processing stage to be implemented in a modular way, so that certain aspects of processing can be easily modified and processing reuse facilitated, particularly in the context of time series analysis.
 
@@ -164,7 +176,7 @@ To this purpose some naive tools and class are provided:
 - Pipeline : Meta wrapper that instanciate and apply a pipeline chain (as fit/transform procedure) by combine a Data_loader and a sequential list of Processor.
 Note that since Processor can have their own Cache_manager, a Pipeline composed of serveral Processor can store intermediate process.
 
-5. Evaluation/Visualisation (In progress): For the moment, Uqmodels only implements basic UQ-regression evaluation metrics (Sharpness, Coverage, Likelihood) related to predictive uncertainty. The metrics are i in such a way as to be compatible with a conditional evaluation in order to better hold data heterogeneity in evaluation.
+6. Evaluation/Visualisation (In progress): For the moment, Uqmodels only implements basic UQ-regression evaluation metrics (Sharpness, Coverage, Likelihood) related to predictive uncertainty. The metrics are i in such a way as to be compatible with a conditional evaluation in order to better hold data heterogeneity in evaluation.
 
 In the long term, more evaluation methodologies could be added to assess :
  - Relevance of UQMeasures.

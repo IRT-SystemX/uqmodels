@@ -159,7 +159,7 @@ def test_data_load_and_preprocessing(data_loader, synthetic_dataset_multivariate
 
 @pytest.mark.dependency(depends=["test_data_load_and_preprocessing"])
 def test_rf_uq(random_seed=0):
-    from uqmodels.custom_UQModel import UQModel, UQModel_KPI
+    from uqmodels.custom_UQmodel.custom_UQModel import UQModel, UQModel_KPI
     from uqmodels.modelization.ML_estimator.random_forest_UQ import RF_UQEstimator
     from uqmodels.modelization.ML_estimator.random_forest_UQ import (
         get_params_dict as get_params_dict_rf,
@@ -216,7 +216,7 @@ def test_rf_uq(random_seed=0):
 
 @pytest.mark.dependency(depends=["test_data_load_and_preprocessing"])
 def test_mlp_uq_mc_dropout(random_seed=0):
-    from uqmodels.custom_UQModel import UQModel, UQModel_KPI
+    from uqmodels.custom_UQmodel.custom_UQModel import UQModel, UQModel_KPI
     from uqmodels.modelization.DL_estimator.neural_network_UQ import NN_UQ
     from uqmodels.modelization.DL_estimator.neural_network_UQ import (
         get_params_dict as get_params_dict_mlp_uq,
@@ -311,7 +311,7 @@ def test_mlp_uq_mc_dropout(random_seed=0):
 
 @pytest.mark.dependency(depends=["test_data_load_and_preprocessing"])
 def test_lstm_ed_uq_as_uqestimator(random_seed=0):
-    from uqmodels.custom_UQModel import UQModel, UQModel_KPI
+    from uqmodels.custom_UQmodel.custom_UQModel import UQModel, UQModel_KPI
     
     from uqmodels.modelization.DL_estimator.lstm_ed import Lstm_ED_UQ
     from uqmodels.modelization.DL_estimator.lstm_ed import (
@@ -414,7 +414,7 @@ def test_lstm_ed_uq_as_uqestimator(random_seed=0):
 
 @pytest.mark.dependency(depends=["test_data_load_and_preprocessing"])
 def test_transformer_ed_uq_as_uqestimator(random_seed=0):
-    from uqmodels.custom_UQModel import UQModel, UQModel_KPI
+    from uqmodels.custom_UQmodel.custom_UQModel import UQModel, UQModel_KPI
     from uqmodels.modelization.DL_estimator.transformer_ed import Transformer_ED_UQ
     from uqmodels.modelization.DL_estimator.transformer_ed import (
         get_params_dict as get_params_dict_transformer,

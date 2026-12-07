@@ -8,7 +8,7 @@ import numpy as np
 
 import uqmodels.postprocessing.UQ_processing as UQ_proc
 from uqmodels.check import dim_1d_check
-from uqmodels.visualization.primitives import primitive,provide_cmap  # noqa: F401
+import uqmodels.visualization.primitives as primitive
 from uqmodels.visualization.old_visualisation import plot_prediction_interval, plot_sorted_pi  # noqa: F401
 from uqmodels.visualization.old_visualisation import visu_latent_space, show_dUQ_refinement  # noqa: F401
 
@@ -1188,3 +1188,123 @@ def plot_timeseries_panels(
         plt.show()
 
     return fig, axs
+
+
+def plot_history(
+    history,
+    labels=None,
+    title="Synthetic history",
+    ylim=(-2, 3),
+    figsize=(12, 3),
+):
+    """Plot multivariate histories with optional anomaly annotations."""
+
+    fig, ax = plt.subplots(figsize=figsize)
+    x = np.arange(len(history))
+    colors = plt.get_cmap("tab10")
+
+    # Multivariate observations
+    for d in range(history.shape[1]):
+        primitive.aux_plot_line(
+            ax, x, history[:, d],
+            config={
+                "color": colors(d % 10),
+                "label": f"Feature {d}",
+                "linewidth": 0.9,
+            },
+        )
+
+    # Ground-truth anomaly regions
+    if labels is not None:
+        primitive.aux_fill_between(
+            ax, x,
+            np.full(len(x), ylim[0]),
+            np.full(len(x), ylim[1]),
+            where=np.any(labels, axis=1),
+            config={
+                "color": "red",
+                "alpha": 0.15,
+                "label": "Injected anomaly",
+            },
+        )
+
+    ax.set(
+        title=title,
+        xlabel="Time step",
+        ylabel="Value",
+        ylim=ylim,
+    )
+    ax.legend(loc="upper right", ncol=4)
+    ax.grid(alpha=0.15)
+
+    primitive.aux_finalize_figure(fig)
+
+def plot_history_preprocessing(
+    history,
+    windows,
+    restored_windows,
+    feature=0,
+    figsize=(14, 6),
+    ylim=(-2, 3),
+):
+    """Illustrate forward and inverse temporal transformations."""
+
+    fig, axes = plt.subplots(3, 1, figsize=figsize, sharex=True)
+
+    x = np.arange(len(history))
+    colors = plt.get_cmap("tab10")
+
+    # Original history
+    primitive.aux_plot_line(
+        axes[0], x, history[:, feature],
+        config={"color": "black", "linewidth": 0.9},
+    )
+    axes[0].set_title("Original history")
+
+    # Forward and inverse temporal representations
+    for ax, batch, title in zip(
+        axes[1:],
+        (windows, restored_windows),
+        ("Extracted and resampled windows", "Restored windows"),
+    ):
+        for i, (positions, values) in enumerate(
+            zip(batch.source_positions, batch.values)
+        ):
+            valid = (
+                ~batch.padding_mask[i]
+                if batch.padding_mask is not None
+                else np.ones(len(positions), dtype=bool)
+            )
+
+            primitive.aux_plot_line(
+                ax,
+                positions[valid],
+                values[valid, feature],
+                config={
+                    "color": colors(i % 10),
+                    "linewidth": 1.2,
+                    "label": f"Window {i + 1}",
+                },
+            )
+
+        ax.set_title(title)
+
+    # Highlight extraction intervals
+    for i, (start, end) in enumerate(windows.bounds):
+        for ax in axes:
+            ax.axvspan(
+                start, end,
+                color=colors(i % 10),
+                alpha=0.07,
+            )
+
+    # Shared formatting
+    for ax in axes:
+        ax.set_ylabel(f"Feature {feature}")
+        ax.set_ylim(ylim)
+        ax.grid(alpha=0.15)
+
+    axes[1].legend(loc="upper right", ncol=4)
+    axes[-1].set_xlabel("Original temporal position")
+
+    primitive.aux_finalize_figure(fig)
